@@ -1,0 +1,105 @@
+@page "/customers/new"
+@page "/customers/{Id:int}/edit"
+@inherits ActionBase
+@inject CustomerService Customers
+@inject NavigationManager Nav
+
+<PageTitle>@(Id is null ? "Register customer" : "Edit customer") · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <div>
+        <div class="eyebrow">Section 1 · Step A</div>
+        <h1>@(Id is null ? "Register customer" : $"Edit {_c.CompanyName}")</h1>
+    </div>
+</div>
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@if (_dups.Count > 0)
+{
+    var certain = _dups.Any(d => d.Strength == DuplicateStrength.Certain);
+    <div class="alert-x @(certain ? "err" : "warn")">
+        <b>@(certain ? "This customer is already registered — it cannot be registered twice." : "Possible duplicate — check before saving.")</b>
+        <ul>
+            @foreach (var d in _dups)
+            {
+                <li><a href="/customers/@d.CustomerId">@d.CompanyName</a> — @d.Reason (responsible agent: @d.ResponsibleAgent)</li>
+            }
+        </ul>
+        @if (!certain && Id is null)
+        {
+            <label class="form-check mt-2"><input type="checkbox" class="form-check-input" @bind="_confirmed" /> <span class="form-check-label">I have checked: this is a different company.</span></label>
+        }
+    </div>
+}
+
+<div class="card-x">
+    <div class="form-grid">
+        <div><label class="f">Company name<span class="req">*</span></label><input class="form-control" @bind="_c.CompanyName" @bind:after="CheckAsync" /></div>
+        <div><label class="f">NIPT / Registration No.<span class="req">*</span></label><input class="form-control mono" @bind="_c.RegistrationNo" @bind:after="CheckAsync" /></div>
+        <div class="wide"><label class="f">Address<span class="req">*</span></label><input class="form-control" @bind="_c.Address" /></div>
+        <div><label class="f">Website</label><input class="form-control" @bind="_c.Website" @bind:after="CheckAsync" /></div>
+        <div><label class="f">Contact person<span class="req">*</span></label><input class="form-control" @bind="_c.ContactPerson" /></div>
+        <div><label class="f">Contact person's position<span class="req">*</span></label><input class="form-control" @bind="_c.ContactPosition" /></div>
+        <div><label class="f">Telephone<span class="req">*</span></label><input class="form-control" @bind="_c.Phone" @bind:after="CheckAsync" /></div>
+        <div><label class="f">Email<span class="req">*</span></label><input class="form-control" type="email" @bind="_c.Email" @bind:after="CheckAsync" /></div>
+        <div>
+            <label class="f">Lead source<span class="req">*</span></label>
+            <input class="form-control" list="leadsources" @bind="_c.LeadSource" />
+            <datalist id="leadsources">
+                @foreach (var s in new[] { "Referral", "Existing customer", "Website", "Trade fair", "Tender portal", "Consultant / architect", "Cold call", "Hyundai lead" })
+                {
+                    <option value="@s"></option>
+                }
+            </datalist>
+        </div>
+        <div>
+            <label class="f">Responsible Sales Agent<span class="req">*</span></label>
+            <select class="form-select" @bind="_c.ResponsibleAgentId">
+                <option value="0">— select —</option>
+                @foreach (var a in _agents) { <option value="@a.Id">@a.Name</option> }
+            </select>
+        </div>
+        <div class="wide"><label class="f">General notes</label><textarea class="form-control" rows="3" @bind="_c.Notes"></textarea></div>
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-primary" disabled="@Busy" @onclick="Save">@(Id is null ? "Register customer" : "Save")</button>
+        <a class="btn btn-link" href="@(Id is null ? "customers" : $"customers/{Id}")">Cancel</a>
+    </div>
+</div>
+
+@code {
+    [Parameter] public int? Id { get; set; }
+    private Customer _c = new();
+    private List<AppUser> _agents = [];
+    private List<DuplicateMatch> _dups = [];
+    private bool _confirmed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _agents = (await Wf.GetUsersAsync()).Where(u => u.Role == Role.SalesAgent).ToList();
+        if (Id is { } id)
+            _c = await Customers.GetAsync(id) ?? new Customer();
+        else if (Me.Role == Role.SalesAgent)
+            _c.ResponsibleAgentId = Me.Id;
+    }
+
+    private async Task CheckAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_c.CompanyName) && string.IsNullOrWhiteSpace(_c.RegistrationNo)) { _dups = []; return; }
+        _dups = await Customers.FindDuplicatesAsync(_c, Id);
+    }
+
+    private async Task Save()
+    {
+        if (Id is null)
+        {
+            Customer? created = null;
+            if (await Run(async () => created = await Customers.CreateAsync(Me.Id, _c, _confirmed)))
+                Nav.NavigateTo($"/customers/{created!.Id}");
+            else await CheckAsync();
+        }
+        else if (await Run(() => Customers.UpdateAsync(Me.Id, _c)))
+            Nav.NavigateTo($"/customers/{Id}");
+    }
+}

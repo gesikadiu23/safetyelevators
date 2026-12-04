@@ -1,0 +1,100 @@
+﻿@inherits LayoutComponentBase
+@implements IDisposable
+@inject AuthenticationStateProvider Auth
+@inject WorkflowService Wf
+@inject AppEvents Events
+@inject NavigationManager Nav
+
+@if (_loading)
+{
+    <div class="p-5 muted">Loading…</div>
+}
+else if (_me is null)
+{
+    <div class="content">@Body</div>
+}
+else
+{
+    <div class="shell">
+        <aside class="side">
+            <div class="brand">
+                <b>Safety Elevators</b>
+                <span>Operations system</span>
+            </div>
+            <nav>
+                <NavLink href="" Match="NavLinkMatch.All">Dashboard</NavLink>
+                <NavLink href="tasks">My tasks @if (_taskCount > 0) { <span class="count @(_overdue > 0 ? "hot" : "")">@_taskCount</span> }</NavLink>
+                @if (_me.Role is Role.Ceo or Role.CommercialManager)
+                {
+                    <NavLink href="approvals">Approvals @if (_approvalCount > 0) { <span class="count hot">@_approvalCount</span> }</NavLink>
+                }
+                <div class="navlabel">Business</div>
+                <NavLink href="projects">Projects</NavLink>
+                <NavLink href="customers">Customers</NavLink>
+                <NavLink href="reports">Reports</NavLink>
+            </nav>
+            <div class="me">
+                <div class="avatar">@_me.Initials</div>
+                <div class="who"><b>@_me.Name</b><span>@_me.Role.Humanize()</span></div>
+                <button title="Sign in as another user" @onclick="@(() => Nav.NavigateTo("/auth/logout", forceLoad: true))">Switch</button>
+            </div>
+        </aside>
+        <div class="main">
+            <header class="topbar">
+                <form class="search" @onsubmit="Search">
+                    <input placeholder="Search projects, customers, Hyundai ref…" @bind="_search" />
+                </form>
+                <div class="spacer"></div>
+                <a class="bell" href="notifications">Notifications @if (_unread > 0) { <span class="dot">@_unread</span> }</a>
+            </header>
+            <div class="content">
+                <CascadingValue Value="_me" IsFixed="false">
+                    @Body
+                </CascadingValue>
+            </div>
+        </div>
+    </div>
+}
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>
+
+@code {
+    private AppUser? _me;
+    private bool _loading = true;
+    private int _taskCount, _overdue, _approvalCount, _unread;
+    private string? _search;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _me = await Auth.CurrentUserAsync(Wf);
+        _loading = false;
+        await RefreshCountsAsync();
+        Events.Changed += OnChanged;
+        Nav.LocationChanged += OnLocationChanged;
+    }
+
+    private async Task RefreshCountsAsync()
+    {
+        if (_me is null) return;
+        var tasks = await Wf.GetTasksAsync(_me);
+        _taskCount = tasks.Count;
+        _overdue = tasks.Count(t => t.IsOverdue(Wf.Today));
+        _approvalCount = _me.Role is Role.Ceo or Role.CommercialManager ? (await Wf.GetApprovalsAsync(_me, true)).Count : 0;
+        _unread = await Wf.GetUnreadCountAsync(_me);
+    }
+
+    private void OnChanged() => _ = InvokeAsync(async () => { await RefreshCountsAsync(); StateHasChanged(); });
+    private void OnLocationChanged(object? s, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => OnChanged();
+
+    private void Search() => Nav.NavigateTo($"/projects?q={Uri.EscapeDataString(_search ?? "")}");
+
+    public void Dispose()
+    {
+        Events.Changed -= OnChanged;
+        Nav.LocationChanged -= OnLocationChanged;
+    }
+}

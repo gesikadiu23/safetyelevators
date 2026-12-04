@@ -1,0 +1,72 @@
+@inherits ProjectTabBase
+
+<div class="card-x flush">
+    <div class="card-head" style="padding: 16px 20px 0;">
+        <h2>@Title (@Docs.Count)</h2>
+    </div>
+    <div style="padding: 0 20px 14px;">
+        <Feedback Error="@Error" Errors="Errors" Success="@Success" />
+        <div class="form-grid">
+            <div>
+                <label class="f">Category</label>
+                <select class="form-select" @bind="_category">
+                    @foreach (var c in Categories ?? Enum.GetValues<DocumentCategory>()) { <option value="@c">@c.Humanize()</option> }
+                </select>
+            </div>
+            @if (P.Elevators.Count > 0)
+            {
+                <div>
+                    <label class="f">Elevator (optional)</label>
+                    <select class="form-select" @bind="_elevatorId">
+                        <option value="0">Whole project</option>
+                        @foreach (var e in P.Elevators) { <option value="@e.Id">@e.Number</option> }
+                    </select>
+                </div>
+            }
+            <div><label class="f">Description</label><input class="form-control" @bind="_description" /></div>
+            <div><label class="f">File</label><InputFile class="form-control" OnChange="Upload" disabled="@Busy" /></div>
+        </div>
+    </div>
+    <div class="table-wrap">
+        <table class="t">
+            <thead><tr><th>File</th><th>Category</th><th>Elevator</th><th>Description</th><th>Uploaded</th><th class="num">Size</th></tr></thead>
+            <tbody>
+                @foreach (var d in Docs)
+                {
+                    <tr>
+                        <td><FileLink Id="d.Id" Text="@d.FileName" /></td>
+                        <td>@d.Category.Humanize()</td>
+                        <td>@(P.Elevators.FirstOrDefault(e => e.Id == d.ElevatorId)?.Number ?? "—")</td>
+                        <td>@d.Description</td>
+                        <td class="nowrap">@d.UploadedBy?.Name<div class="small muted">@Ui.DT(d.UploadedAt)</div></td>
+                        <td class="num">@((d.Size / 1024.0).ToString("0")) KB</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (Docs.Count == 0) { <div class="empty px-3">No documents uploaded yet.</div> }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string Title { get; set; } = "Documents";
+    [Parameter] public DocumentCategory[]? Categories { get; set; }
+    private DocumentCategory _category;
+    private int _elevatorId;
+    private string? _description;
+
+    private List<ProjectDocument> Docs => P.Documents
+        .Where(d => Categories is null || Categories.Contains(d.Category))
+        .OrderByDescending(d => d.UploadedAt).ToList();
+
+    protected override void OnInitialized() => _category = Categories?.FirstOrDefault() ?? DocumentCategory.Drawing;
+
+    private async Task Upload(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file.Size > Uploads.MaxBytes) { Error = "Files are limited to 25 MB."; return; }
+        await Run(() => Wf.UploadDocumentAsync(Me.Id, P.Id, _category, file.ToUpload(), _description, _elevatorId == 0 ? null : _elevatorId),
+            $"{file.Name} uploaded.");
+        _description = null;
+    }
+}

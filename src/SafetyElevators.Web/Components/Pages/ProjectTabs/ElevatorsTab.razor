@@ -1,0 +1,141 @@
+@inherits ProjectTabBase
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@{
+    var editable = WorkflowService.IsEditable(P) && IsProjectSales;
+}
+
+<div class="card-x flush">
+    <div class="card-head" style="padding: 16px 20px 0;">
+        <h2>Elevators (@P.Elevators.Count of @P.TotalElevators)</h2>
+        @if (editable && _form is null) { <button class="btn btn-sm btn-primary" @onclick="@(() => Edit(null))">Add elevator</button> }
+    </div>
+    <div class="table-wrap">
+        <table class="t">
+            <thead>
+                <tr><th>No.</th><th>Type</th><th class="num">Capacity</th><th class="num">Speed</th><th class="num">Stops</th><th class="num">Travel</th>
+                    <th>Shaft W×D</th><th class="num">Pit</th><th class="num">Overhead</th><th>Door</th><th>MR</th><th>Missing</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var e in P.Elevators)
+                {
+                    var missing = WorkflowService.MissingElevatorFields(e);
+                    <tr>
+                        <td><b>@e.Number</b></td>
+                        <td>@e.Type</td>
+                        <td class="num">@e.CapacityKg kg<div class="small muted">@e.Persons pers.</div></td>
+                        <td class="num">@e.Speed m/s</td>
+                        <td class="num">@e.Stops</td>
+                        <td class="num">@e.TravelHeightMm</td>
+                        <td class="nowrap">@e.ShaftWidthMm × @e.ShaftDepthMm</td>
+                        <td class="num">@e.PitDepthMm</td>
+                        <td class="num">@e.OverheadMm</td>
+                        <td class="small">@e.DoorOpening</td>
+                        <td>@(e.MachineRoom == MachineRoomType.MRL ? "MRL" : e.MachineRoom is null ? "" : "MR")</td>
+                        <td>@if (missing.Count > 0) { <Pill Text="@($"{missing.Count} missing")" Tone="red" Title="@string.Join(", ", missing)" /> } else { <Pill Text="Complete" Tone="green" /> }</td>
+                        <td class="nowrap">
+                            @if (editable)
+                            {
+                                <button class="btn btn-sm btn-link" @onclick="@(() => Edit(e))">Edit</button>
+                                <button class="btn btn-sm btn-link text-danger" @onclick="@(() => Delete(e))">Remove</button>
+                            }
+                            else
+                            {
+                                <button class="btn btn-sm btn-link" @onclick="@(() => _view = _view == e.Id ? null : e.Id)">Details</button>
+                            }
+                        </td>
+                    </tr>
+                    @if (_view == e.Id)
+                    {
+                        <tr><td colspan="13">
+                            <dl class="facts small">
+                                <dt>Cabin size</dt><dd>@(e.CabinSize ?? "—")</dd>
+                                <dt>Entrances</dt><dd>@e.Entrances · @(e.EntranceType ?? "—")</dd>
+                                <dt>Power supply</dt><dd>@(e.PowerSupply ?? "—")</dd>
+                                <dt>EN81 / other</dt><dd>@(e.En81Requirements ?? "—")</dd>
+                                <dt>Finishing / cabin</dt><dd>@(e.Finishing ?? "—")</dd>
+                                <dt>Special options</dt><dd>@(e.SpecialOptions ?? "—")</dd>
+                                <dt>Technical comments</dt><dd>@(e.TechnicalComments ?? "—")</dd>
+                            </dl>
+                        </td></tr>
+                    }
+                }
+            </tbody>
+        </table>
+        @if (P.Elevators.Count == 0) { <div class="empty px-3">No elevator records yet. A separate record is needed for each elevator.</div> }
+    </div>
+</div>
+
+@if (_form is not null)
+{
+    <div class="card-x action">
+        <h2>@(_form.Id == 0 ? "New elevator" : $"Edit {_form.Number}")</h2>
+        <div class="form-grid">
+            <div><label class="f">Elevator No.</label><input class="form-control" @bind="_form.Number" placeholder="auto (EL-01…)" /></div>
+            <div>
+                <label class="f">Type<span class="req">*</span></label>
+                <select class="form-select" @bind="_form.Type">
+                    <option value="">—</option>
+                    @foreach (var t in Enum.GetValues<ElevatorType>()) { <option value="@t">@t</option> }
+                </select>
+            </div>
+            <div><label class="f">Capacity (kg)<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.CapacityKg" /></div>
+            <div><label class="f">Number of persons<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.Persons" /></div>
+            <div><label class="f">Speed (m/s)<span class="req">*</span></label><input type="number" step="0.1" class="form-control" @bind="_form.Speed" /></div>
+            <div><label class="f">Floors / stops<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.Stops" /></div>
+            <div><label class="f">Travel height (mm)<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.TravelHeightMm" /></div>
+            <div><label class="f">Shaft width (mm)<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.ShaftWidthMm" /></div>
+            <div><label class="f">Shaft depth (mm)<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.ShaftDepthMm" /></div>
+            <div><label class="f">Cabin size (if specified)</label><input class="form-control" @bind="_form.CabinSize" /></div>
+            <div><label class="f">Door opening<span class="req">*</span></label><input class="form-control" @bind="_form.DoorOpening" placeholder="900 × 2100 centre opening" /></div>
+            <div><label class="f">Pit depth (mm)<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.PitDepthMm" /></div>
+            <div><label class="f">Overhead (mm)<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.OverheadMm" /></div>
+            <div><label class="f">Entrance type</label><input class="form-control" @bind="_form.EntranceType" placeholder="Single / through / adjacent" /></div>
+            <div><label class="f">Number of entrances<span class="req">*</span></label><input type="number" class="form-control" @bind="_form.Entrances" /></div>
+            <div>
+                <label class="f">Machine room / MRL<span class="req">*</span></label>
+                <select class="form-select" @bind="_form.MachineRoom">
+                    <option value="">—</option>
+                    @foreach (var m in Enum.GetValues<MachineRoomType>()) { <option value="@m">@m.Humanize()</option> }
+                </select>
+            </div>
+            <div><label class="f">Power supply (if required)</label><input class="form-control" @bind="_form.PowerSupply" /></div>
+            <div><label class="f">EN81 or other requirements</label><input class="form-control" @bind="_form.En81Requirements" /></div>
+            <div class="wide"><label class="f">Finishing / cabin requirements</label><input class="form-control" @bind="_form.Finishing" /></div>
+            <div class="wide"><label class="f">Special options</label><input class="form-control" @bind="_form.SpecialOptions" /></div>
+            <div class="wide"><label class="f">Technical comments</label><textarea class="form-control" rows="2" @bind="_form.TechnicalComments"></textarea></div>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-primary" disabled="@Busy" @onclick="SaveElevator">Save elevator</button>
+            <button class="btn btn-link" @onclick="@(() => _form = null)">Cancel</button>
+        </div>
+    </div>
+}
+
+<DocumentsPanel P="P" Changed="Changed" />
+
+@code {
+    private Elevator? _form;
+    private int? _view;
+
+    private void Edit(Elevator? e)
+    {
+        ClearMessages();
+        _form = e is null ? new Elevator { Entrances = 1, MachineRoom = MachineRoomType.MRL } : new Elevator
+        {
+            Id = e.Id, Number = e.Number, Type = e.Type, CapacityKg = e.CapacityKg, Persons = e.Persons, Speed = e.Speed, Stops = e.Stops,
+            TravelHeightMm = e.TravelHeightMm, ShaftWidthMm = e.ShaftWidthMm, ShaftDepthMm = e.ShaftDepthMm, CabinSize = e.CabinSize,
+            DoorOpening = e.DoorOpening, PitDepthMm = e.PitDepthMm, OverheadMm = e.OverheadMm, EntranceType = e.EntranceType, Entrances = e.Entrances,
+            MachineRoom = e.MachineRoom, PowerSupply = e.PowerSupply, En81Requirements = e.En81Requirements, Finishing = e.Finishing,
+            SpecialOptions = e.SpecialOptions, TechnicalComments = e.TechnicalComments
+        };
+    }
+
+    private async Task SaveElevator()
+    {
+        if (await Run(() => Wf.SaveElevatorAsync(Me.Id, P.Id, _form!), "Elevator saved.")) _form = null;
+    }
+
+    private Task Delete(Elevator e) => Run(() => Wf.DeleteElevatorAsync(Me.Id, e.Id), $"{e.Number} removed.");
+}

@@ -1,0 +1,34 @@
+<div class="form-grid">
+    <div>
+        <label class="f">Elevator</label>
+        <select class="form-select" @bind="Model.ElevatorId">
+            <option value="">Whole project</option>
+            @foreach (var e in Elevators) { <option value="@e.Id">@e.Number</option> }
+        </select>
+    </div>
+    <div><label class="f">Subject<span class="req">*</span></label><input class="form-control" @bind="Model.Subject" placeholder="e.g. Shaft size" /></div>
+    <div class="wide"><label class="f">Customer requirement — what the customer requested<span class="req">*</span></label><input class="form-control" @bind="Model.CustomerRequirement" placeholder="Shaft 1800 × 1800" /></div>
+    @if (ShowHyundai)
+    {
+        <div class="wide"><label class="f">Hyundai proposed solution — what the factory can manufacture<span class="req">*</span></label><input class="form-control" @bind="Model.HyundaiProposedSolution" placeholder="Minimum 1850 × 1900" /></div>
+    }
+    <div class="wide"><label class="f">Deviation — the difference<span class="req">*</span></label><input class="form-control" @bind="Model.Difference" /></div>
+    <div class="wide">
+        <label class="form-check"><input type="checkbox" class="form-check-input" @bind="Model.RequiresCustomerApproval" /> <span class="form-check-label">Requires customer approval (creates “Customer Technical Approval Required” for Sales)</span></label>
+        @if (Technical)
+        {
+            <label class="form-check"><input type="checkbox" class="form-check-input" @bind="Model.NeedsQuotationSpecialist" /> <span class="form-check-label">Needs Hyundai / Quotation Specialist (drawing revision)</span></label>
+            <div class="mt-2 small muted">Affects what was sold? Verification cannot close until the impact is approved.</div>
+            <label class="form-check form-check-inline"><input type="checkbox" class="form-check-input" @bind="Model.ImpactsPrice" /> <span class="form-check-label">Price</span></label>
+            <label class="form-check form-check-inline"><input type="checkbox" class="form-check-input" @bind="Model.ImpactsDeadline" /> <span class="form-check-label">Deadline</span></label>
+            <label class="form-check form-check-inline"><input type="checkbox" class="form-check-input" @bind="Model.ImpactsConfiguration" /> <span class="form-check-label">Configuration sold</span></label>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public DeviationInput Model { get; set; } = default!;
+    [Parameter] public IReadOnlyList<Elevator> Elevators { get; set; } = [];
+    [Parameter] public bool ShowHyundai { get; set; }
+    [Parameter] public bool Technical { get; set; }
+}

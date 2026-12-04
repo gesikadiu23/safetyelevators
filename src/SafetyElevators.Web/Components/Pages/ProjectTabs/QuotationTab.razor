@@ -1,0 +1,356 @@
+@inherits ProjectTabBase
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@{
+    var isQs = Is(Role.QuotationSpecialist);
+    var pricing = P.Status is ProjectStatus.SubmittedToHyundai or ProjectStatus.TechnicalRevisionRequired or ProjectStatus.CommercialNegotiation;
+    var pendingInfo = P.InfoRequests.FirstOrDefault(i => i.RespondedAt is null);
+}
+
+@if (P.Status is ProjectStatus.Draft or ProjectStatus.ReadyForQuotation)
+{
+    <div class="alert-x info">The project has not been submitted for quotation yet.</div>
+}
+
+@* ---------- 1. request review ---------- *@
+@if (pendingInfo is not null && IsProjectSales)
+{
+    <div class="card-x action warn">
+        <h2>Quotation needs more information</h2>
+        <p><b>@pendingInfo.RequestedBy?.Name</b> asked on @Ui.DT(pendingInfo.RequestedAt):</p>
+        <div class="alert-x warn pre">@pendingInfo.RequestText</div>
+        <p class="small muted">Update the project, elevators or documents if needed (they are unlocked), then confirm below — the task returns to Quotation automatically.</p>
+        <label class="f">What did you provide?<span class="req">*</span></label>
+        <textarea class="form-control" rows="2" @bind="_infoResponse"></textarea>
+        <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="@(() => ProvideInfo(pendingInfo.Id))">Information provided — return to Quotation</button></div>
+    </div>
+}
+@if (isQs && P.Status is ProjectStatus.QuotationRequested or ProjectStatus.SubmittedToHyundai)
+{
+    <div class="card-x">
+        <div class="card-head"><h2>1 · Request review</h2></div>
+        <p class="small muted">If the information is insufficient, do not proceed with Hyundai — send it back to Sales stating exactly what is missing.</p>
+        <textarea class="form-control" rows="2" placeholder="What is missing?" @bind="_missing"></textarea>
+        <div class="btn-row"><button class="btn btn-outline-warning" disabled="@Busy" @onclick="RequestInfo">Request Additional Information</button></div>
+    </div>
+}
+@if (P.InfoRequests.Count > 0)
+{
+    <div class="card-x">
+        <h3>Information requests</h3>
+        <ul class="timeline">
+            @foreach (var r in P.InfoRequests.OrderByDescending(r => r.RequestedAt))
+            {
+                <li><div class="when">@Ui.DT(r.RequestedAt) · @r.RequestedBy?.Name</div><div class="pre">@r.RequestText</div>
+                    @if (r.RespondedAt is not null) { <div class="small"><b>Answer @Ui.DT(r.RespondedAt.Value):</b> @r.ResponseText</div> }
+                    else { <Pill Text="Waiting for Sales" Tone="amber" /> }
+                </li>
+            }
+        </ul>
+    </div>
+}
+
+@* ---------- 2. Hyundai registration ---------- *@
+@if (isQs && P.Status == ProjectStatus.QuotationRequested)
+{
+    <div class="card-x action">
+        <h2>2 · Registration with Hyundai</h2>
+        <div class="form-grid">
+            <div><label class="f">Hyundai Project / Quotation ID<span class="req">*</span></label><input class="form-control mono" @bind="_hd.Reference" /></div>
+            <div><label class="f">Submission date<span class="req">*</span></label><input type="date" class="form-control" @bind="_hd.SubmissionDate" /></div>
+            <div><label class="f">Expected response date<span class="req">*</span></label><input type="date" class="form-control" @bind="_hd.ExpectedResponseDate" /></div>
+        </div>
+        <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="RegisterHyundai">Submitted to Hyundai</button></div>
+    </div>
+}
+
+@* ---------- 3. deviations ---------- *@
+@{
+    var qDevs = P.Deviations.Where(d => d.Stage == DeviationStage.Quotation).OrderByDescending(d => d.CreatedAt).ToList();
+}
+@if (qDevs.Count > 0 || (isQs && P.Status is ProjectStatus.SubmittedToHyundai or ProjectStatus.TechnicalRevisionRequired or ProjectStatus.CommercialNegotiation or ProjectStatus.QuotationRequested))
+{
+    <div class="card-x flush">
+        <div class="card-head" style="padding: 16px 20px 0;">
+            <h2>3 · Technical clarification / deviations</h2>
+            @if (isQs && !P.IsWon && !P.IsClosed) { <button class="btn btn-sm btn-outline-primary" @onclick="@(() => _devForm = _devForm is null ? new() : null)">Record deviation</button> }
+        </div>
+        <p class="small muted" style="padding: 0 20px;">The original customer information is never overwritten: requirement, Hyundai solution and the difference are kept side by side.</p>
+        @if (_devForm is not null)
+        {
+            <div style="padding: 0 20px 16px;">
+                <DeviationForm Model="_devForm" Elevators="P.Elevators" ShowHyundai="true" />
+                <div class="btn-row">
+                    <button class="btn btn-primary" disabled="@Busy" @onclick="AddDeviation">Save deviation</button>
+                    <button class="btn btn-link" @onclick="@(() => _devForm = null)">Cancel</button>
+                </div>
+            </div>
+        }
+        <DeviationTable Items="qDevs" P="P" Changed="Changed" />
+    </div>
+}
+
+@* ---------- 4. drawings ---------- *@
+@if (P.Drawings.Count > 0 || (isQs && !P.IsClosed && P.Status is not (ProjectStatus.Draft or ProjectStatus.ReadyForQuotation)))
+{
+    <div class="card-x flush">
+        <div class="card-head" style="padding: 16px 20px 0;"><h2>4 · Drawings</h2></div>
+        <p class="small muted" style="padding: 0 20px;">Drawing Requested → Drawing Received → Internal Review → Ready for Customer. Each revision is linked to its elevator and kept.</p>
+        <div class="table-wrap">
+            <table class="t">
+                <thead><tr><th>Elevator</th><th>Revision</th><th>Status</th><th>File</th><th>Updated</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var e in P.Elevators)
+                    {
+                        var revs = P.Drawings.Where(d => d.ElevatorId == e.Id).OrderByDescending(d => d.Revision).ToList();
+                        var canRequest = isQs && P.TechnicalStatus != TechnicalStatus.TechnicallyVerified && !P.IsClosed && !revs.Any(d => d.Status == DrawingStatus.Requested);
+                        @if (revs.Count == 0)
+                        {
+                            <tr><td><b>@e.Number</b></td><td colspan="4" class="muted">No drawing requested yet</td>
+                                <td>@if (canRequest) { <button class="btn btn-sm btn-outline-primary" @onclick="@(() => RequestDrawing(e.Id))">Request drawing</button> }</td></tr>
+                        }
+                        @foreach (var d in revs)
+                        {
+                            <tr style="@(d.Status == DrawingStatus.Superseded ? "opacity:.55" : "")">
+                                <td><b>@e.Number</b></td>
+                                <td class="mono">Rev.@d.Revision.ToString("00")</td>
+                                <td><Pill Text="@d.Status.Humanize()" Tone="@Ui.Tone(d.Status)" /></td>
+                                <td><FileLink Id="d.DocumentId" Text="@d.Document?.FileName" /></td>
+                                <td class="nowrap small">@Ui.DT(d.UpdatedAt)</td>
+                                <td class="nowrap">
+                                    @if (isQs && d.Status == DrawingStatus.Requested)
+                                    {
+                                        <label class="btn btn-sm btn-outline-primary mb-0">Upload received drawing <InputFile style="display:none" OnChange="@(ev => Receive(d.Id, ev))" /></label>
+                                    }
+                                    else if (isQs && d.Status == DrawingStatus.Received)
+                                    {
+                                        <button class="btn btn-sm btn-outline-primary" @onclick="@(() => Advance(d.Id))">Start internal review</button>
+                                    }
+                                    else if (isQs && d.Status == DrawingStatus.InternalReview)
+                                    {
+                                        <button class="btn btn-sm btn-outline-primary" @onclick="@(() => Advance(d.Id))">Ready for customer</button>
+                                    }
+                                    @if (canRequest && d == revs[0] && d.Status != DrawingStatus.Requested)
+                                    {
+                                        <button class="btn btn-sm btn-link" @onclick="@(() => RequestDrawing(e.Id))">Request Rev.@((d.Revision + 1).ToString("00"))</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@* ---------- 5. price builder ---------- *@
+@if (Ui.SeesCosts(Me) && P.Status is not (ProjectStatus.Draft or ProjectStatus.ReadyForQuotation or ProjectStatus.QuotationRequested or ProjectStatus.AdditionalInfoRequested))
+{
+    var editable = isQs && pricing;
+    <div class="card-x">
+        <div class="card-head">
+            <h2>5 · Hyundai quotation & Price Builder</h2>
+            <span class="small muted">Margin is on the selling price — standard ≥ @Wf.Settings.StandardMinMarginPct%, Commercial Manager ≥ @Wf.Settings.CommercialManagerMinMarginPct%, below that the CEO.</span>
+        </div>
+        @if (P.RevisionTargetPrice is { } target && editable)
+        {
+            <div class="alert-x info">Approved counteroffer: target selling price <b>@Labels.Money(target)</b>.
+                <button class="btn btn-sm btn-primary ms-2" @onclick="ApplyTarget">Apply target price</button></div>
+        }
+        <div class="table-wrap">
+            <table class="t price-table">
+                <thead><tr><th>Calculation (EUR)</th>@foreach (var e in P.Elevators) { <th class="num">@e.Number</th> }<th class="num">Total</th></tr></thead>
+                <tbody>
+                    @foreach (var row in Rows)
+                    {
+                        <tr>
+                            <td>@row.Label</td>
+                            @foreach (var e in P.Elevators)
+                            {
+                                var s = Sheet(e);
+                                <td class="num">
+                                    @if (editable) { <input type="number" step="0.01" value="@row.Get(s)" @onchange="@(ev => row.Set(s, Dec(ev.Value)))" /> }
+                                    else { @row.Get(s).ToString("N0") }
+                                </td>
+                            }
+                            <td class="num">@P.Elevators.Sum(e => row.Get(Sheet(e))).ToString("N0")</td>
+                        </tr>
+                    }
+                    <tr style="background:#fafbfc"><td><b>Landed / Total Cost</b></td>
+                        @foreach (var e in P.Elevators) { <td class="num"><b>@PriceCalculator.TotalCost(Sheet(e)).ToString("N0")</b></td> }
+                        <td class="num"><b>@TotalCost.ToString("N0")</b></td></tr>
+                    <tr><td>Profit margin %</td>
+                        @foreach (var e in P.Elevators)
+                        {
+                            var s = Sheet(e);
+                            <td class="num">@if (editable) { <input type="number" step="0.1" value="@s.MarginPct" @onchange="@(ev => s.MarginPct = Dec(ev.Value))" /> } else { @($"{s.MarginPct:0.##}%") }</td>
+                        }
+                        <td class="num">@PriceCalculator.MarginPct(TotalCost, TotalSelling).ToString("0.##")%</td></tr>
+                    <tr style="background:var(--accent-soft)"><td><b>Final Sales Price</b></td>
+                        @foreach (var e in P.Elevators) { <td class="num"><b>@PriceCalculator.SellingPrice(Sheet(e)).ToString("N0")</b></td> }
+                        <td class="num"><b>@TotalSelling.ToString("N0")</b></td></tr>
+                </tbody>
+            </table>
+        </div>
+        @{
+            var approver = PriceCalculator.RequiredApprover(PriceCalculator.MarginPct(TotalCost, TotalSelling), Wf.Settings, P.ApprovedMinMarginPct);
+        }
+        <div class="small mt-2">
+            @if (approver is null) { <Pill Text="Within approved margin — no approval needed" Tone="green" /> }
+            else { <Pill Text="@($"Needs {approver.Value.Humanize()} approval")" Tone="amber" /> }
+        </div>
+        @if (editable)
+        {
+            <div class="btn-row">
+                <button class="btn btn-primary" disabled="@Busy" @onclick="SavePricing">Save price builder</button>
+                <span class="muted small">Set margin for all:</span>
+                <input type="number" step="0.1" class="form-control" style="width:90px" @bind="_allMargin" />
+                <button class="btn btn-sm btn-outline-secondary" @onclick="ApplyAllMargin">Apply</button>
+            </div>
+        }
+    </div>
+}
+
+@* ---------- 6. generate ---------- *@
+@if (isQs && pricing)
+{
+    <div class="card-x action">
+        <h2>6 · Automatic quotation generation</h2>
+        <p class="small muted">Customer + project + elevator specifications + Hyundai configuration + selling prices + commercial conditions are pulled into the Safety Elevators quotation template. Every revision is kept.</p>
+        <div class="form-grid">
+            <div class="wide"><label class="f">Payment terms<span class="req">*</span></label><input class="form-control" @bind="_terms.PaymentTerms" /></div>
+            <div class="wide"><label class="f">Delivery terms<span class="req">*</span></label><input class="form-control" @bind="_terms.DeliveryTerms" /></div>
+            <div><label class="f">Warranty<span class="req">*</span></label><input class="form-control" @bind="_terms.Warranty" /></div>
+            <div><label class="f">Validity (days)<span class="req">*</span></label><input type="number" class="form-control" @bind="_terms.ValidityDays" /></div>
+            <div class="wide"><label class="f">Notes</label><textarea class="form-control" rows="2" @bind="_terms.Notes"></textarea></div>
+        </div>
+        <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="Generate">Save prices & generate quotation</button></div>
+    </div>
+}
+
+@* ---------- 7. quotations ---------- *@
+@if (P.Quotations.Count > 0)
+{
+    <div class="card-x flush">
+        <h2>Quotation revisions</h2>
+        <div class="table-wrap">
+            <table class="t">
+                <thead><tr><th>Quotation No.</th><th>Reason</th><th>Status</th>
+                    @if (Ui.SeesCosts(Me)) { <th class="num">Cost</th><th class="num">Margin</th> }
+                    <th class="num">Selling price</th><th>Approval</th><th>Created</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var q in P.Quotations)
+                    {
+                        <tr>
+                            <td class="mono"><b>@q.Number</b></td>
+                            <td>@q.Reason</td>
+                            <td><Pill Text="@q.Status.Humanize()" Tone="@Ui.Tone(q.Status)" /></td>
+                            @if (Ui.SeesCosts(Me)) { <td class="num">@Labels.Money(q.TotalCost)</td><td class="num">@q.MarginPct.ToString("0.##")%</td> }
+                            <td class="num"><b>@Labels.Money(q.TotalSellingPrice)</b></td>
+                            <td class="small">@(q.RequiredApprover is null ? "Standard" : q.RequiredApprover.Value.Humanize())@(q.ApprovedBy is null ? "" : $" · {q.ApprovedBy.Name}")</td>
+                            <td class="small nowrap">@Ui.DT(q.CreatedAt)<div class="muted">@q.CreatedBy?.Name</div></td>
+                            <td class="nowrap">
+                                <a class="btn btn-sm btn-link" href="/quotations/@q.Id/print" target="_blank">View / print</a>
+                                @if (isQs && q.Status == QuotationStatus.Approved && pricing)
+                                {
+                                    <button class="btn btn-sm btn-primary" disabled="@Busy" @onclick="@(() => Release(q))">Release Quotation to Sales</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@code {
+    private string? _missing, _infoResponse;
+    private readonly HyundaiRegistrationInput _hd = new();
+    private DeviationInput? _devForm;
+    private readonly QuotationTermsInput _terms = new();
+    private Dictionary<int, PriceSheet> _sheets = [];
+    private decimal? _allMargin;
+    private int _loadedFor = -1;
+    private DateTime _loadedAt;
+
+    private record PriceRow(string Label, Func<PriceSheet, decimal> Get, Action<PriceSheet, decimal> Set);
+    private static readonly PriceRow[] Rows =
+    [
+        new("Hyundai price", s => s.HyundaiPrice, (s, v) => s.HyundaiPrice = v),
+        new("+ Freight", s => s.Freight, (s, v) => s.Freight = v),
+        new("+ Customs / duties", s => s.Customs, (s, v) => s.Customs = v),
+        new("+ Local transport", s => s.LocalTransport, (s, v) => s.LocalTransport = v),
+        new("+ Installation cost", s => s.Installation, (s, v) => s.Installation = v),
+        new("+ Testing / certification", s => s.TestingCertification, (s, v) => s.TestingCertification = v),
+        new("+ Other direct costs", s => s.OtherDirectCosts, (s, v) => s.OtherDirectCosts = v),
+        new("+ Allocated operating cost", s => s.AllocatedOperatingCost, (s, v) => s.AllocatedOperatingCost = v),
+        new("+ Contingency", s => s.Contingency, (s, v) => s.Contingency = v),
+    ];
+
+    protected override void OnParametersSet()
+    {
+        if (_loadedFor != P.Id || _loadedAt != P.UpdatedAt)
+        {
+            _sheets = P.Elevators.ToDictionary(e => e.Id, e => e.Pricing.Clone());
+            _loadedFor = P.Id;
+            _loadedAt = P.UpdatedAt;
+        }
+        _hd.SubmissionDate ??= Wf.Today;
+        _hd.ExpectedResponseDate ??= Wf.Today.AddDays(10);
+        var last = P.Quotations.FirstOrDefault();
+        if (last is not null && _terms.Notes is null)
+        {
+            _terms.PaymentTerms = last.PaymentTerms;
+            _terms.DeliveryTerms = last.DeliveryTerms;
+            _terms.Warranty = last.Warranty;
+            _terms.ValidityDays = last.ValidityDays;
+        }
+    }
+
+    private PriceSheet Sheet(Elevator e) => _sheets.TryGetValue(e.Id, out var s) ? s : _sheets[e.Id] = e.Pricing.Clone();
+    private decimal TotalCost => P.Elevators.Sum(e => PriceCalculator.TotalCost(Sheet(e)));
+    private decimal TotalSelling => P.Elevators.Sum(e => PriceCalculator.SellingPrice(Sheet(e)));
+    private static decimal Dec(object? v) => decimal.TryParse(v?.ToString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0;
+
+    private void ApplyAllMargin()
+    {
+        if (_allMargin is not { } m) return;
+        foreach (var s in _sheets.Values) s.MarginPct = m;
+    }
+
+    private void ApplyTarget()
+    {
+        if (P.RevisionTargetPrice is not { } target || TotalCost <= 0) return;
+        var m = PriceCalculator.MarginForTarget(TotalCost, target);
+        foreach (var s in _sheets.Values) s.MarginPct = m;
+    }
+
+    private Task RequestInfo() => Run(() => Wf.RequestAdditionalInfoAsync(Me.Id, P.Id, _missing ?? ""), "Returned to Sales with the list of missing information.");
+    private Task ProvideInfo(int id) => Run(() => Wf.ProvideAdditionalInfoAsync(Me.Id, id, _infoResponse ?? ""), "Returned to the Quotation Specialist.");
+    private Task RegisterHyundai() => Run(() => Wf.RegisterWithHyundaiAsync(Me.Id, P.Id, _hd), "Project linked to Hyundai.");
+
+    private async Task AddDeviation()
+    {
+        if (await Run(() => Wf.AddDeviationAsync(Me.Id, P.Id, _devForm!), "Deviation recorded.")) _devForm = null;
+    }
+
+    private Task RequestDrawing(int elevatorId) => Run(() => Wf.RequestDrawingAsync(Me.Id, P.Id, elevatorId, null), "Drawing requested from Hyundai.");
+    private Task Advance(int drawingId) => Run(() => Wf.AdvanceDrawingAsync(Me.Id, drawingId), "Drawing status updated.");
+    private Task Receive(int drawingId, InputFileChangeEventArgs e) => Run(() => Wf.AdvanceDrawingAsync(Me.Id, drawingId, e.File.ToUpload()), "Drawing received.");
+
+    private Task SavePricing() => Run(() => Wf.SavePricingAsync(Me.Id, P.Id, _sheets), "Price builder saved.");
+
+    private Task Generate() => Run(async () =>
+    {
+        await Wf.SavePricingAsync(Me.Id, P.Id, _sheets);
+        var q = await Wf.GenerateQuotationAsync(Me.Id, P.Id, _terms);
+        Success = q.Status == QuotationStatus.PendingApproval
+            ? $"{q.Number} generated — waiting for {q.RequiredApprover!.Value.Humanize()} approval (margin {q.MarginPct:0.##}%)."
+            : $"{q.Number} generated and approved (margin {q.MarginPct:0.##}%). Release it to Sales when ready.";
+    });
+
+    private Task Release(Quotation q) => Run(() => Wf.ReleaseQuotationAsync(Me.Id, q.Id), $"{q.Number} released — Sales has a new task: send quotation to client.");
+}

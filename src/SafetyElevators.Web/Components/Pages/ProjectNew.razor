@@ -1,0 +1,53 @@
+@page "/projects/new"
+@inherits ActionBase
+@inject CustomerService Customers
+@inject NavigationManager Nav
+
+<PageTitle>New project · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <div>
+        <div class="eyebrow">Section 1 · Step B</div>
+        <h1>New project</h1>
+        <div class="sub">The customer must exist first. You will add one record per elevator next.</div>
+    </div>
+</div>
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+<div class="card-x">
+    <div class="form-grid">
+        <div class="wide">
+            <label class="f">Customer<span class="req">*</span></label>
+            <select class="form-select" @bind="_p.CustomerId">
+                <option value="0">— select customer —</option>
+                @foreach (var c in _customers) { <option value="@c.Id">@c.CompanyName (@c.RegistrationNo)</option> }
+            </select>
+            <div class="small muted mt-1">Not in the list? <a href="customers/new">Register the customer</a> first.</div>
+        </div>
+        <ProjectFields P="_p" />
+    </div>
+    <div class="btn-row">
+        <button class="btn btn-primary" disabled="@Busy" @onclick="Create">Create project</button>
+        <a class="btn btn-link" href="projects">Cancel</a>
+    </div>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "customerId")] public int? CustomerId { get; set; }
+    private readonly Project _p = new() { Phase = ProjectPhase.Design, TotalElevators = 1 };
+    private List<Customer> _customers = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        _customers = await Customers.SearchAsync(null);
+        if (CustomerId is { } id) _p.CustomerId = id;
+    }
+
+    private async Task Create()
+    {
+        Project? created = null;
+        if (await Run(async () => created = await Wf.CreateProjectAsync(Me.Id, _p)))
+            Nav.NavigateTo($"/projects/{created!.Id}?tab=elevators");
+    }
+}

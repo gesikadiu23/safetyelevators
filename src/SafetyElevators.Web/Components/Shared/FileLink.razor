@@ -1,0 +1,13 @@
+@if (Id is { } id)
+{
+    <a href="/files/@id" target="_blank" rel="noopener">@(Text ?? "Open")</a>
+}
+else
+{
+    <span class="muted">—</span>
+}
+
+@code {
+    [Parameter] public int? Id { get; set; }
+    [Parameter] public string? Text { get; set; }
+}

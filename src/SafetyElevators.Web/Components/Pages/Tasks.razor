@@ -1,0 +1,43 @@
+@page "/tasks"
+@inject WorkflowService Wf
+
+<PageTitle>Tasks · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <div>
+        <h1>Tasks</h1>
+        <div class="sub">Status determines the next task, its owner and its deadline.</div>
+    </div>
+</div>
+
+<div class="tabs">
+    <a class="@(_view == "mine" ? "on" : "")" href="tasks?view=mine">Mine (@_mineCount)</a>
+    <a class="@(_view == "all" ? "on" : "")" href="tasks?view=all">All open</a>
+    <a class="@(_view == "done" ? "on" : "")" href="tasks?view=done">Closed</a>
+</div>
+
+<div class="card-x">
+    <TaskRows Tasks="_tasks" Today="Wf.Today" Empty="No tasks." />
+</div>
+
+@code {
+    [CascadingParameter] public AppUser Me { get; set; } = default!;
+    [SupplyParameterFromQuery(Name = "view")] public string? View { get; set; }
+    private string _view = "mine";
+    private List<WorkTask> _tasks = [];
+    private int _mineCount;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _view = View ?? "mine";
+        var mine = await Wf.GetTasksAsync(Me);
+        _mineCount = mine.Count;
+        _tasks = _view switch
+        {
+            "all" => await Wf.GetTasksAsync(Me, onlyMine: false),
+            "done" => (await Wf.GetTasksAsync(Me, onlyMine: Me.Role is not (Role.Ceo or Role.CommercialManager), includeClosed: true))
+                .Where(t => !t.IsOpen).OrderByDescending(t => t.CompletedAt).Take(200).ToList(),
+            _ => mine
+        };
+    }
+}

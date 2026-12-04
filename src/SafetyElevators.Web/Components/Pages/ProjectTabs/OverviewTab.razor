@@ -1,0 +1,150 @@
+@inherits ProjectTabBase
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+<div class="grid" style="grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);">
+    <div>
+        @if (P.Status is ProjectStatus.Draft or ProjectStatus.ReadyForQuotation && IsProjectSales)
+        {
+            var missing = WorkflowService.ValidateForQuotation(P);
+            <div class="card-x action @(missing.Count > 0 ? "warn" : "")">
+                <div class="card-head">
+                    <h2>Submit for Quotation</h2>
+                    <Pill Text="@P.Status.Humanize()" Tone="@Ui.Tone(P.Status)" />
+                </div>
+                @if (missing.Count > 0)
+                {
+                    <p class="muted">The project cannot go to Quotation while critical information is missing:</p>
+                    <ul class="checklist">@foreach (var m in missing) { <li>@m</li> }</ul>
+                }
+                else
+                {
+                    <p>All mandatory information is complete. Submitting will set the status to <b>Quotation Requested</b>, close your task and
+                        create <b>Prepare Technical &amp; Commercial Quotation</b> for the Quotation Specialist.</p>
+                    <div class="form-grid">
+                        <div><label class="f">Requested deadline<span class="req">*</span></label><input type="date" class="form-control" @bind="_deadline" /></div>
+                    </div>
+                    <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="Submit">Submit for Quotation</button></div>
+                }
+            </div>
+        }
+
+        <div class="card-x">
+            <div class="card-head">
+                <h2>Project information</h2>
+                @if (WorkflowService.IsEditable(P) && IsProjectSales && !_editing)
+                {
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="StartEdit">Edit</button>
+                }
+            </div>
+            @if (_editing)
+            {
+                <div class="form-grid"><ProjectFields P="_edit" /></div>
+                <div class="btn-row">
+                    <button class="btn btn-primary" disabled="@Busy" @onclick="Save">Save</button>
+                    <button class="btn btn-link" @onclick="@(() => _editing = false)">Cancel</button>
+                </div>
+            }
+            else
+            {
+                <dl class="facts">
+                    <dt>Location</dt><dd>@P.Location</dd>
+                    <dt>Developer / Investor</dt><dd>@P.Developer</dd>
+                    <dt>Architect / Consultant</dt><dd>@(P.Architect ?? "—")</dd>
+                    <dt>Project phase</dt><dd>@P.Phase</dd>
+                    <dt>Expected order</dt><dd>@Ui.D(P.ExpectedOrderDate)</dd>
+                    <dt>Expected installation</dt><dd>@Ui.D(P.ExpectedInstallationDate)</dd>
+                    <dt>Elevators</dt><dd>@P.Elevators.Count of @P.TotalElevators recorded</dd>
+                    <dt>Known competitors</dt><dd>@(P.KnownCompetitors ?? "—")</dd>
+                    <dt>Customer requirements</dt><dd class="pre">@(P.CustomerRequirements ?? "—")</dd>
+                    <dt>Quotation deadline</dt><dd>@Ui.D(P.RequestedQuotationDeadline)</dd>
+                    @if (P.HyundaiReference is not null)
+                    {
+                        <dt>Hyundai link</dt>
+                        <dd>Safety <span class="mono">@P.Code</span> ↔ Hyundai <span class="mono">@P.HyundaiReference</span>
+                            <span class="muted small">(registered by @P.HyundaiRegisteredBy?.Name, @Ui.D(P.HyundaiSubmissionDate); response expected @Ui.D(P.HyundaiExpectedResponseDate))</span></dd>
+                    }
+                </dl>
+            }
+        </div>
+
+        <div class="card-x">
+            <h2>Customer</h2>
+            <dl class="facts">
+                <dt>Company</dt><dd><a href="/customers/@P.CustomerId">@P.Customer?.CompanyName</a> <span class="mono small muted">@P.Customer?.RegistrationNo</span></dd>
+                <dt>Contact</dt><dd>@P.Customer?.ContactPerson, @P.Customer?.ContactPosition</dd>
+                <dt>Phone / email</dt><dd>@P.Customer?.Phone · @P.Customer?.Email</dd>
+            </dl>
+        </div>
+
+        @if (P.Messages.Count > 0)
+        {
+            <div class="card-x flush">
+                <h2>Sent through the system</h2>
+                <table class="t">
+                    <thead><tr><th>When</th><th>To</th><th>Subject</th><th>Attachments</th><th>By</th></tr></thead>
+                    <tbody>
+                        @foreach (var m in P.Messages.OrderByDescending(m => m.SentAt))
+                        {
+                            <tr><td class="nowrap">@Ui.DT(m.SentAt)</td><td>@m.To</td><td>@m.Subject</td><td class="small">@m.Attachments</td><td>@m.SentBy?.Name</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+
+    <div>
+        <div class="card-x">
+            <h2>Open tasks</h2>
+            <TaskRows Tasks="P.Tasks.Where(t => t.IsOpen).OrderBy(t => t.DueDate ?? DateOnly.MaxValue).ToList()" Today="Wf.Today" ShowProject="false"
+                      Empty="@(P.IsClosed ? "Project closed — no operational tasks." : "No open tasks.")" />
+        </div>
+        @if (P.Approvals.Count > 0)
+        {
+            <div class="card-x">
+                <h2>Approvals</h2>
+                @foreach (var a in P.Approvals.OrderByDescending(a => a.RequestedAt))
+                {
+                    <div class="task-row">
+                        <div class="body">
+                            <b>@a.Title</b> <Pill Text="@a.Status.Humanize()" Tone="@Ui.Tone(a.Status)" />
+                            <div class="small muted">@a.RequiredRole.Humanize() · requested by @a.RequestedBy?.Name @Ui.D(a.RequestedAt)
+                                @if (a.DecidedBy is not null) { <span>· decided by @a.DecidedBy.Name</span> }
+                                @if (!string.IsNullOrWhiteSpace(a.DecisionComment)) { <span>: “@a.DecisionComment”</span> }
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private DateOnly? _deadline;
+    private bool _editing;
+    private Project _edit = new();
+
+    protected override void OnParametersSet() => _deadline ??= WorkingDays.Add(Wf.Today, 5);
+
+    private void StartEdit()
+    {
+        _edit = new Project
+        {
+            Id = P.Id, CustomerId = P.CustomerId, Name = P.Name, Location = P.Location, Developer = P.Developer, Architect = P.Architect, Phase = P.Phase,
+            ExpectedOrderDate = P.ExpectedOrderDate, ExpectedInstallationDate = P.ExpectedInstallationDate, TotalElevators = P.TotalElevators,
+            KnownCompetitors = P.KnownCompetitors, CustomerRequirements = P.CustomerRequirements
+        };
+        _editing = true;
+    }
+
+    private async Task Save()
+    {
+        if (await Run(() => Wf.UpdateProjectAsync(Me.Id, _edit), "Project updated.")) _editing = false;
+    }
+
+    private Task Submit() =>
+        _deadline is null ? Task.CompletedTask : Run(() => Wf.SubmitForQuotationAsync(Me.Id, P.Id, _deadline.Value),
+            "Submitted for quotation — the Quotation Specialist has been notified.");
+}

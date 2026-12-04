@@ -1,0 +1,37 @@
+@page "/notifications"
+@inherits ActionBase
+
+<PageTitle>Notifications · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <h1>Notifications</h1>
+    <button class="btn btn-outline-secondary" @onclick="MarkRead">Mark all as read</button>
+</div>
+
+<div class="card-x">
+    @if (_notes.Count == 0) { <div class="empty">No notifications.</div> }
+    @foreach (var (n, read) in _notes)
+    {
+        <div class="task-row">
+            <div class="due">@Ui.DT(n.CreatedAt)</div>
+            <div class="body">
+                @if (n.Link is not null) { <a href="@n.Link"><b style="@(read ? "font-weight:500" : "")">@n.Title</b></a> } else { <b>@n.Title</b> }
+                @if (n.IsAlert) { <span> </span><Pill Text="Alert" Tone="red" /> }
+                @if (!read) { <span> </span><Pill Text="New" Tone="blue" /> }
+                <div class="small muted pre">@n.Body</div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private List<(Notification N, bool Read)> _notes = [];
+
+    protected override async Task OnInitializedAsync() => _notes = await Wf.GetNotificationsAsync(Me, 200);
+
+    private async Task MarkRead()
+    {
+        await Run(() => Wf.MarkNotificationsReadAsync(Me));
+        _notes = await Wf.GetNotificationsAsync(Me, 200);
+    }
+}

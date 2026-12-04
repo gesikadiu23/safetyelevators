@@ -1,0 +1,133 @@
+@page "/projects/{Id:int}"
+@inject WorkflowService Wf
+
+<PageTitle>@(_p?.Name ?? "Project") · Safety Elevators</PageTitle>
+
+@if (_p is null)
+{
+    <div class="empty">@(_loaded ? "Project not found." : "Loading…")</div>
+    return;
+}
+
+<div class="page-head">
+    <div>
+        <div class="eyebrow">
+            Safety Project ID <span class="mono">@_p.Code</span>
+            @if (_p.HyundaiReference is not null) { <span> · Hyundai Reference <span class="mono">@_p.HyundaiReference</span></span> }
+        </div>
+        <h1 style="margin-top:4px">@_p.Name</h1>
+        <div class="sub">
+            <a href="/customers/@_p.CustomerId">@_p.Customer?.CompanyName</a> · @_p.Location · Sales Agent: @_p.SalesAgent?.Name · @_p.TotalElevators elevator(s)
+        </div>
+    </div>
+    <div class="tracks" style="justify-content:flex-end; max-width: 520px;">
+        <Pill Text="@_p.Status.Humanize()" Tone="@Ui.Tone(_p.Status)" Title="Commercial status" />
+        @if (_p.IsWon)
+        {
+            <Pill Text="@($"Technical: {_p.TechnicalStatus.Humanize()}")" Tone="@Ui.Tone(_p.TechnicalStatus)" />
+            <Pill Text="@($"Contract: {_p.ContractStatus.Humanize()}")" Tone="@Ui.Tone(_p.ContractStatus)" />
+            <Pill Text="@($"Finance: {_p.FinanceStatus.Humanize()}")" Tone="@Ui.Tone(_p.FinanceStatus)" />
+            <Pill Text="@($"Production: {_p.ProductionStatus.Humanize()}")" Tone="@Ui.Tone(_p.ProductionStatus)" />
+        }
+    </div>
+</div>
+
+<div class="stepper">
+    @foreach (var (label, state) in Steps())
+    {
+        <div class="st @state">@label</div>
+    }
+</div>
+
+@{
+    var mine = _p.Tasks.Where(t => t.IsOpen && (t.AssignedUserId == Me.Id || (t.AssignedUserId == null && t.AssignedRole == Me.Role))).ToList();
+}
+@if (mine.Count > 0)
+{
+    <div class="alert-x info">
+        <b>Your open task@(mine.Count > 1 ? "s" : "") on this project:</b>
+        @foreach (var t in mine)
+        {
+            <div>
+                <a href="@Ui.TaskLink(t)">@t.Title</a>
+                <span class="small">@(t.DueDate is null ? "" : $"· due {Ui.D(t.DueDate)}")@(t.IsOverdue(Wf.Today) ? " · OVERDUE" : "")</span>
+            </div>
+        }
+    </div>
+}
+
+<div class="tabs">
+    @foreach (var (key, label) in Tabs)
+    {
+        <a class="@(_tab == key ? "on" : "")" href="projects/@Id?tab=@key">
+            @label@if (mine.Any(t => Ui.TabFor(t.Type) == key)) { <span class="badge-dot" title="You have a task here"></span> }
+        </a>
+    }
+</div>
+
+@switch (_tab)
+{
+    case "elevators": <ElevatorsTab P="_p" Changed="ReloadAsync" /> break;
+    case "quotation": <QuotationTab P="_p" Changed="ReloadAsync" /> break;
+    case "client": <ClientTab P="_p" Changed="ReloadAsync" /> break;
+    case "technical": <TechnicalTab P="_p" Changed="ReloadAsync" /> break;
+    case "contract": <ContractTab P="_p" Changed="ReloadAsync" /> break;
+    case "finance": <FinanceTab P="_p" Changed="ReloadAsync" /> break;
+    case "production": <ProductionTab P="_p" Changed="ReloadAsync" /> break;
+    case "history": <HistoryTab P="_p" /> break;
+    default: <OverviewTab P="_p" Changed="ReloadAsync" /> break;
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+    [CascadingParameter] public AppUser Me { get; set; } = default!;
+    private Project? _p;
+    private bool _loaded;
+    private string _tab = "overview";
+
+    private static readonly (string Key, string Label)[] Tabs =
+    [
+        ("overview", "Overview"), ("elevators", "Elevators & documents"), ("quotation", "Quotation"), ("client", "Client decision"),
+        ("technical", "Technical"), ("contract", "Contract"), ("finance", "Finance"), ("production", "Production"), ("history", "History")
+    ];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _tab = Tab ?? "overview";
+        if (_p?.Id != Id) await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _p = await Wf.GetProjectAsync(Id);
+        _loaded = true;
+        StateHasChanged();
+    }
+
+    private IEnumerable<(string, string)> Steps()
+    {
+        var p = _p!;
+        var registered = p.Status is not (ProjectStatus.Draft or ProjectStatus.ReadyForQuotation);
+        var quoted = p.Quotations.Any(q => q.ReleasedAt != null);
+        var lost = p.Status == ProjectStatus.ClosedLost;
+        var steps = new List<(string, bool)>
+        {
+            ("Registration", registered),
+            ("Quotation", quoted),
+            (lost ? "Closed lost" : "Client decision", p.IsWon),
+            ("Technical verification", p.TechnicalStatus == TechnicalStatus.TechnicallyVerified),
+            ("Contract", p.ContractStatus == ContractStatus.Signed),
+            ("Finance gates", p.FinanceStatus == FinanceStatus.HyundaiFullyPaid),
+            ("Production & delivery", p.ProductionStatus == ProductionStatus.Installed),
+        };
+        var firstOpen = steps.FindIndex(s => !s.Item2);
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var (label, done) = steps[i];
+            var parallelNow = p.IsWon && !done && i is 3 or 4;
+            var state = done ? "done" : lost && i == 2 ? "lost" : (i == firstOpen || parallelNow) && !lost ? "now" : "";
+            yield return (label, state);
+        }
+    }
+}

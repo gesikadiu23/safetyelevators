@@ -1,0 +1,84 @@
+@inherits ProjectTabBase
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@if (P.ProductionStatus == ProductionStatus.NotStarted)
+{
+    <div class="alert-x info">Production starts automatically when the Hyundai @Wf.Settings.HyundaiAdvancePct.ToString("0")% advance is paid.</div>
+    return;
+}
+
+@{
+    var steps = new[] { ProductionStatus.ProductionStarted, ProductionStatus.InProduction, ProductionStatus.BalancePaymentRequested, ProductionStatus.ReadyForShipment,
+        ProductionStatus.Shipped, ProductionStatus.Delivered, ProductionStatus.Installed };
+    var idx = Array.IndexOf(steps, P.ProductionStatus);
+    var hasNext = WorkflowService.NextProductionStep.TryGetValue(P.ProductionStatus, out var next);
+    var canAct = Is(Role.Production) || (Is(Role.Finance) && next == ProductionStatus.BalancePaymentRequested);
+    var blocked = next == ProductionStatus.ReadyForShipment && P.FinanceStatus != FinanceStatus.HyundaiFullyPaid;
+    var daysLeft = P.ExpectedProductionCompletion is { } exp ? exp.DayNumber - Wf.Today.DayNumber : (int?)null;
+}
+
+<div class="stepper">
+    @for (var i = 0; i < steps.Length; i++)
+    {
+        <div class="st @(i < idx || P.ProductionStatus == ProductionStatus.Installed ? "done" : i == idx ? "now" : "")">@steps[i].Humanize()</div>
+    }
+</div>
+
+<div class="grid g3">
+    <div class="kpi"><div class="l">Advance paid / production start</div><div class="v" style="font-size:1.2rem">@Ui.D(P.ProductionStartDate)</div></div>
+    <div class="kpi"><div class="l">Lead time</div><div class="v" style="font-size:1.2rem">~@P.ProductionLeadTimeDays days</div></div>
+    <div class="kpi @(daysLeft is < 0 && P.ProductionStatus < ProductionStatus.ReadyForShipment ? "bad" : "")">
+        <div class="l">Expected completion</div>
+        <div class="v" style="font-size:1.2rem">@Ui.D(P.ExpectedProductionCompletion)</div>
+        @if (daysLeft is { } dl && P.ProductionStatus < ProductionStatus.ReadyForShipment) { <div class="small muted">@(dl >= 0 ? $"{dl} days left" : $"{-dl} days late")</div> }
+    </div>
+</div>
+
+@if (hasNext && canAct)
+{
+    <div class="card-x action @(blocked ? "warn" : "")" style="margin-top:16px">
+        <h2>Next step: @next.Humanize()</h2>
+        @switch (next)
+        {
+            case ProductionStatus.BalancePaymentRequested:
+                <p class="small muted">PRODUCTION NEAR COMPLETION / BALANCE PAYMENT REQUESTED — re-activates Finance (Pay Hyundai balance) and raises the client's “before shipment” invoices.</p>
+                break;
+            case ProductionStatus.ReadyForShipment:
+                <p class="small @(blocked ? "text-danger" : "muted")">@(blocked ? "Blocked: Hyundai must be paid 100% (Financial Gate #2) before factory release." : "Gate #2 passed — the factory can release the goods.")</p>
+                break;
+            case ProductionStatus.Delivered:
+                <p class="small muted">Raises the client's “on delivery” instalment invoices.</p>
+                break;
+            case ProductionStatus.Installed:
+                <p class="small muted">Raises the client's “after installation” instalment invoices.</p>
+                break;
+        }
+        <input class="form-control" placeholder="Notes" @bind="_notes" />
+        <div class="btn-row"><button class="btn btn-primary" disabled="@(Busy || blocked)" @onclick="Advance">Mark @next.Humanize()</button></div>
+    </div>
+}
+
+@if (Is(Role.Production) && P.ProductionStatus is ProductionStatus.ProductionStarted or ProductionStatus.InProduction)
+{
+    <div class="card-x">
+        <h3>Hyundai changed the completion date?</h3>
+        <div class="form-grid">
+            <div><label class="f">New expected completion</label><input type="date" class="form-control" @bind="_newDate" /></div>
+            <div class="wide" style="grid-column: span 2"><label class="f">Reason</label><input class="form-control" @bind="_reason" /></div>
+        </div>
+        <div class="btn-row"><button class="btn btn-outline-secondary" disabled="@(Busy || _newDate is null)" @onclick="ChangeDate">Update expected completion</button></div>
+    </div>
+}
+
+@code {
+    private string? _notes, _reason;
+    private DateOnly? _newDate;
+
+    private async Task Advance()
+    {
+        if (await Run(() => Wf.AdvanceProductionAsync(Me.Id, P.Id, _notes), "Production status updated.")) _notes = null;
+    }
+
+    private Task ChangeDate() => Run(() => Wf.UpdateExpectedCompletionAsync(Me.Id, P.Id, _newDate!.Value, _reason ?? ""), "Expected completion updated.");
+}

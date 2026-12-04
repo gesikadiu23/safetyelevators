@@ -1,0 +1,109 @@
+@page "/approvals"
+@inherits ActionBase
+
+<PageTitle>Approvals · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <div>
+        <h1>Approvals</h1>
+        <div class="sub">Only exceptions reach you: low margins, counteroffers, material contract requests, commercial term changes and costly deviations.</div>
+    </div>
+</div>
+
+<div class="tabs">
+    <a class="@(!_history ? "on" : "")" href="approvals">Waiting (@_items.Count(a => a.Status == ApprovalStatus.Pending))</a>
+    <a class="@(_history ? "on" : "")" href="approvals?history=true">History</a>
+</div>
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@if (_shown.Count == 0)
+{
+    <div class="card-x empty">@(_history ? "No decisions yet." : "Nothing is waiting for your decision.")</div>
+}
+
+@foreach (var a in _shown)
+{
+    var canDecide = WorkflowService.CanDecide(Me, a);
+    var f = Form(a.Id);
+    <div class="card-x @(a.Status == ApprovalStatus.Pending ? "action warn" : "")">
+        <div class="card-head">
+            <div>
+                <div class="eyebrow">@a.Type.Humanize() · @a.RequiredRole.Humanize() decision</div>
+                <h2 style="margin-top:4px">@a.Title</h2>
+                <div class="small muted">
+                    <a href="/projects/@a.ProjectId">@a.Project!.Code · @a.Project.Name</a> · @a.Project.Customer?.CompanyName ·
+                    requested by @a.RequestedBy?.Name on @Ui.DT(a.RequestedAt)
+                </div>
+            </div>
+            <Pill Text="@a.Status.Humanize()" Tone="@Ui.Tone(a.Status)" />
+        </div>
+        <div class="grid g2">
+            <div class="pre">@a.Summary</div>
+            <div>
+                @if (a.RequestedMarginPct is { } m) { <div><span class="muted">Margin:</span> <b>@m.ToString("0.##")%</b></div> }
+                @if (a.RequestedValue is { } v) { <div><span class="muted">Value:</span> <b>@Labels.Money(v)</b></div> }
+                @if (a.DecidedAt is not null)
+                {
+                    <div class="mt-2"><span class="muted">Decision by</span> @a.DecidedBy?.Name @Ui.DT(a.DecidedAt.Value)
+                        @if (a.ModifiedValue is { } mv) { <span> · modified to <b>@(a.Type == ApprovalType.QuotationMargin ? $"{mv:0.##}%" : Labels.Money(mv))</b></span> }
+                        @if (!string.IsNullOrWhiteSpace(a.DecisionComment)) { <div class="pre">“@a.DecisionComment”</div> }
+                    </div>
+                }
+            </div>
+        </div>
+
+        @if (canDecide)
+        {
+            <div class="form-grid mt-3">
+                <div class="wide">
+                    <label class="f">Comment / modification</label>
+                    <textarea class="form-control" rows="2" @bind="f.Comment"></textarea>
+                </div>
+                @if (a.Type is ApprovalType.QuotationMargin or ApprovalType.Counteroffer or ApprovalType.CommercialTermsChange)
+                {
+                    <div>
+                        <label class="f">@(a.Type == ApprovalType.QuotationMargin ? "Modified margin %" : "Modified value €") (for MODIFY)</label>
+                        <input type="number" step="0.01" class="form-control" @bind="f.Value" />
+                    </div>
+                }
+            </div>
+            <div class="btn-row">
+                <button class="btn btn-success" disabled="@Busy" @onclick="@(() => Decide(a, ApprovalDecision.Approve))">APPROVE</button>
+                <button class="btn btn-outline-danger" disabled="@Busy" @onclick="@(() => Decide(a, ApprovalDecision.Reject))">REJECT</button>
+                <button class="btn btn-outline-primary" disabled="@Busy" @onclick="@(() => Decide(a, ApprovalDecision.Modify))">MODIFY</button>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "history")] public bool History { get; set; }
+    private bool _history;
+    private List<ApprovalRequest> _items = [];
+    private List<ApprovalRequest> _shown = [];
+    private readonly Dictionary<int, DecisionForm> _forms = [];
+
+    private sealed class DecisionForm { public string? Comment { get; set; } public decimal? Value { get; set; } }
+    private DecisionForm Form(int id) => _forms.TryGetValue(id, out var f) ? f : _forms[id] = new DecisionForm();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _history = History;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _items = await Wf.GetApprovalsAsync(Me, pendingOnly: false);
+        _shown = _history ? _items.Where(a => a.Status != ApprovalStatus.Pending).ToList() : _items.Where(a => a.Status == ApprovalStatus.Pending).ToList();
+    }
+
+    private async Task Decide(ApprovalRequest a, ApprovalDecision d)
+    {
+        var f = Form(a.Id);
+        if (await Run(() => Wf.DecideAsync(Me.Id, a.Id, d, f.Comment, d == ApprovalDecision.Modify ? f.Value : null),
+                $"{a.Title}: {d.ToString().ToUpperInvariant()} recorded — the task has been routed back automatically."))
+            await LoadAsync();
+    }
+}

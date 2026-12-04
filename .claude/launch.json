@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "safety-elevators",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "src/SafetyElevators.Web", "--launch-profile", "http"],
+      "port": 5062
+    }
+  ]
+}

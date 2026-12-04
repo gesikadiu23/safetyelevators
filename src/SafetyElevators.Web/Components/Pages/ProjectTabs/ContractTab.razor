@@ -1,0 +1,300 @@
+@inherits ProjectTabBase
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@if (P.Contract is null)
+{
+    <div class="alert-x info">The contract phase starts automatically when the opportunity is CLOSED WON.</div>
+    return;
+}
+
+@{
+    var c = P.Contract;
+    var terms = c.CurrentTerms!;
+    var isLegal = Is(Role.Legal);
+    var negotiating = P.ContractStatus is ContractStatus.Drafting or ContractStatus.SentToClient or ContractStatus.ClientComments;
+    var pendingTerms = P.Approvals.FirstOrDefault(a => a.Type == ApprovalType.CommercialTermsChange && a.Status == ApprovalStatus.Pending);
+}
+
+<div class="grid g2">
+    <div class="card-x locked">
+        <div class="card-head">
+            <h2>Locked commercial terms · version @terms.Version</h2>
+            <Pill Text="LOCKED" Tone="violet" Title="Legal can view these terms but cannot change them" />
+        </div>
+        <dl class="facts">
+            <dt>Contract value</dt><dd><b>@Labels.Money(terms.ContractValue)</b> + VAT</dd>
+            <dt>Payment terms</dt><dd>@terms.PaymentTerms</dd>
+            <dt>Delivery deadline</dt><dd>@Ui.D(terms.DeliveryDeadline)</dd>
+            <dt>Installation deadline</dt><dd>@Ui.D(terms.InstallationDeadline)</dd>
+            <dt>Source</dt><dd class="small">@terms.Source</dd>
+        </dl>
+        @if (c.TermsVersions.Count > 1)
+        {
+            <details class="mt-2"><summary class="small">Earlier versions</summary>
+                @foreach (var v in c.TermsVersions.OrderByDescending(v => v.Version).Skip(1))
+                {
+                    <div class="small mt-1">v@v.Version · @Labels.Money(v.ContractValue) · @v.PaymentTerms · delivery @Ui.D(v.DeliveryDeadline) <span class="muted">(@v.Source)</span></div>
+                }
+            </details>
+        }
+        @if (pendingTerms is not null)
+        {
+            <div class="alert-x warn mt-2">COMMERCIAL TERMS CHANGE REQUESTED — waiting for the CEO.</div>
+        }
+        else if ((isLegal || IsProjectSales) && P.ContractStatus is not ContractStatus.Signed)
+        {
+            <button class="btn btn-sm btn-outline-secondary mt-2" @onclick="@(() => _change = _change is null ? new() : null)">Customer requests a change to these terms…</button>
+        }
+    </div>
+
+    <div class="card-x">
+        <h2>Legal package</h2>
+        <p class="small muted">Everything already approved — Legal does not need to ask Sales “what have you agreed?”</p>
+        <dl class="facts">
+            <dt>Client / legal entity</dt><dd>@P.Customer?.CompanyName <span class="mono small">@P.Customer?.RegistrationNo</span></dd>
+            <dt>Final quotation</dt><dd>@if (P.WonRecord?.FinalQuotation is { } fq) { <a href="/quotations/@fq.Id/print" target="_blank" class="mono">@fq.Number</a> }</dd>
+            <dt>Client confirmation</dt><dd><FileLink Id="P.WonRecord?.ConfirmationDocumentId" Text="written confirmation" /> · <FileLink Id="P.WonRecord?.PurchaseOrderDocumentId" Text="PO / award" /></dd>
+            <dt>Special conditions</dt><dd>@(P.WonRecord?.SpecialConditions ?? "—")</dd>
+            <dt>Warranty</dt><dd>@(c.Warranty ?? "—")</dd>
+            <dt>Approved drawings</dt><dd>@P.Drawings.Count(d => d.Status is DrawingStatus.FinalApproved or DrawingStatus.ReadyForCustomer) current revision(s)</dd>
+            <dt>CEO approvals</dt><dd>@P.Approvals.Count(a => a.Status is ApprovalStatus.Approved or ApprovalStatus.Modified) decision(s) — see Overview</dd>
+        </dl>
+    </div>
+</div>
+
+@if (_change is not null)
+{
+    <div class="card-x action warn">
+        <h2>COMMERCIAL TERMS CHANGE REQUESTED</h2>
+        <p class="small muted">This goes to the CEO. If rejected, Legal proceeds with the existing terms; if approved, a new version of the commercial terms is created.</p>
+        <div class="form-grid">
+            <div><label class="f">New contract value €</label><input type="number" class="form-control" @bind="_change.NewContractValue" /></div>
+            <div class="wide"><label class="f">New payment terms</label><input class="form-control" @bind="_change.NewPaymentTerms" /></div>
+            <div><label class="f">New delivery deadline</label><input type="date" class="form-control" @bind="_change.NewDeliveryDeadline" /></div>
+            <div><label class="f">New installation deadline</label><input type="date" class="form-control" @bind="_change.NewInstallationDeadline" /></div>
+            <div class="wide"><label class="f">What did the customer request, and why?<span class="req">*</span></label><textarea class="form-control" rows="2" @bind="_change.Reason"></textarea></div>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-primary" disabled="@Busy" @onclick="RequestChange">Send to CEO</button>
+            <button class="btn btn-link" @onclick="@(() => _change = null)">Cancel</button>
+        </div>
+    </div>
+}
+
+@* Versions *@
+<div class="card-x flush">
+    <div class="card-head" style="padding: 16px 20px 0;">
+        <h2>Contract versions</h2>
+        <Pill Text="@P.ContractStatus.Humanize()" Tone="@Ui.Tone(P.ContractStatus)" />
+    </div>
+    <table class="t">
+        <thead><tr><th>Version</th><th>File</th><th>Created</th><th>Sent to client</th><th>Notes</th><th></th></tr></thead>
+        <tbody>
+            @foreach (var v in c.Versions.OrderByDescending(v => v.VersionNo))
+            {
+                <tr>
+                    <td><b>@v.Label</b></td>
+                    <td><FileLink Id="v.DocumentId" Text="@v.Document?.FileName" /></td>
+                    <td class="small nowrap">@Ui.DT(v.CreatedAt)</td>
+                    <td class="small nowrap">@(v.SentAt is null ? "—" : Ui.DT(v.SentAt.Value))</td>
+                    <td class="small">@v.Notes</td>
+                    <td>@if (isLegal && negotiating && !v.IsFinal && v.SentAt is null) { <button class="btn btn-sm btn-primary" @onclick="@(() => _sendVersion = v.Id)">Send to client</button> }</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    @if (c.Versions.Count == 0) { <div class="empty px-3">No draft yet.</div> }
+    @if (isLegal && negotiating)
+    {
+        <div style="padding: 12px 20px 16px;" class="form-grid">
+            <div><label class="f">Upload draft (company template)</label><InputFile class="form-control" OnChange="UploadDraft" /></div>
+            <div class="wide" style="grid-column: span 2"><label class="f">Notes for this version</label><input class="form-control" @bind="_draftNotes" /></div>
+        </div>
+    }
+</div>
+
+@if (_sendVersion is { } sv)
+{
+    <div class="card-x action">
+        <h2>DRAFT READY → SEND TO CLIENT</h2>
+        <div class="form-grid">
+            <div><label class="f">Client email<span class="req">*</span></label><input class="form-control" @bind="_to" /></div>
+            <div class="wide"><label class="f">Message</label><textarea class="form-control" rows="2" @bind="_msg"></textarea></div>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-primary" disabled="@Busy" @onclick="@(() => SendVersion(sv))">Send through the system</button>
+            <button class="btn btn-link" @onclick="@(() => _sendVersion = null)">Cancel</button>
+        </div>
+    </div>
+}
+
+@* Client comments *@
+<div class="card-x flush">
+    <div class="card-head" style="padding: 16px 20px 0;">
+        <h2>Client contract comments</h2>
+        @if (isLegal && P.ContractStatus is ContractStatus.SentToClient or ContractStatus.ClientComments)
+        {
+            <button class="btn btn-sm btn-outline-primary" @onclick="@(() => _comment = _comment is null ? new() : null)">Record client comment</button>
+        }
+    </div>
+    @if (_comment is not null)
+    {
+        <div style="padding: 0 20px 16px;">
+            <div class="choice mb-2">
+                <label class="@(_comment.Category == ContractCommentCategory.Acceptable ? "on" : "")"><input type="radio" name="cc" @onchange="@(() => _comment.Category = ContractCommentCategory.Acceptable)" />A · Acceptable / standard — Legal approves</label>
+                <label class="@(_comment.Category == ContractCommentCategory.Unacceptable ? "on" : "")"><input type="radio" name="cc" @onchange="@(() => _comment.Category = ContractCommentCategory.Unacceptable)" />B · Unacceptable — reject</label>
+                <label class="@(_comment.Category == ContractCommentCategory.Material ? "on" : "")"><input type="radio" name="cc" @onchange="@(() => _comment.Category = ContractCommentCategory.Material)" />C · Material / exceptional — CEO decides</label>
+            </div>
+            <div class="form-grid">
+                <div><label class="f">Clause<span class="req">*</span></label><input class="form-control" @bind="_comment.Clause" /></div>
+                <div class="wide" style="grid-column: span 2"><label class="f">Client request<span class="req">*</span></label><input class="form-control" @bind="_comment.ClientRequest" /></div>
+                @if (_comment.Category == ContractCommentCategory.Unacceptable)
+                {
+                    <div class="wide"><label class="f">Reason / reply to the customer<span class="req">*</span></label><textarea class="form-control" rows="2" @bind="_comment.LegalResponse"></textarea></div>
+                }
+                @if (_comment.Category == ContractCommentCategory.Material)
+                {
+                    <div class="wide"><label class="f">Standard Safety position<span class="req">*</span></label><input class="form-control" @bind="_comment.StandardPosition" /></div>
+                    <div><label class="f">Legal recommendation<span class="req">*</span></label>
+                        <select class="form-select" @bind="_comment.LegalRecommendation">
+                            <option value="">—</option><option>Accept</option><option>Reject</option><option>Accept with modification</option>
+                        </select></div>
+                    <div class="wide" style="grid-column: span 2"><label class="f">Risk / comment<span class="req">*</span></label><input class="form-control" @bind="_comment.Risk" /></div>
+                }
+                @if (_comment.Category == ContractCommentCategory.Acceptable)
+                {
+                    <div class="wide"><label class="f">Legal note</label><input class="form-control" @bind="_comment.LegalResponse" /></div>
+                }
+            </div>
+            <div class="btn-row">
+                <button class="btn btn-primary" disabled="@Busy" @onclick="RecordComment">@(_comment.Category == ContractCommentCategory.Material ? "REQUEST CEO APPROVAL" : _comment.Category == ContractCommentCategory.Unacceptable ? "REJECT CLIENT REQUEST" : "Save")</button>
+                <button class="btn btn-link" @onclick="@(() => _comment = null)">Cancel</button>
+            </div>
+        </div>
+    }
+    <table class="t">
+        <thead><tr><th>Cat.</th><th>Clause</th><th>Client request</th><th>Legal</th><th>Status</th></tr></thead>
+        <tbody>
+            @foreach (var cm in c.Comments.OrderByDescending(x => x.RecordedAt))
+            {
+                <tr>
+                    <td><b>@(cm.Category switch { ContractCommentCategory.Acceptable => "A", ContractCommentCategory.Unacceptable => "B", _ => "C" })</b></td>
+                    <td>@cm.Clause</td>
+                    <td>@cm.ClientRequest</td>
+                    <td class="small">@cm.LegalResponse @if (cm.StandardPosition is not null) { <div>Standard: @cm.StandardPosition · Rec.: @cm.LegalRecommendation · Risk: @cm.Risk</div> }</td>
+                    <td><Pill Text="@cm.Status.Humanize()" Tone="@(cm.Status is ContractCommentStatus.Accepted or ContractCommentStatus.CeoApproved or ContractCommentStatus.CeoModified ? "green" : cm.Status == ContractCommentStatus.PendingCeo ? "amber" : "red")" />
+                        @if (cm.CeoDecisionComment is not null) { <div class="small">CEO: @cm.CeoDecisionComment</div> }</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    @if (c.Comments.Count == 0) { <div class="empty px-3">No client comments recorded.</div> }
+</div>
+
+@* 5.4 agreed + signature *@
+@if (isLegal && P.ContractStatus is ContractStatus.SentToClient or ContractStatus.ClientComments)
+{
+    <div class="card-x action">
+        <h2>5.4 · CONTRACT AGREED</h2>
+        <p class="small muted">Both parties agree → upload the final contract and start the signature process (status AWAITING SIGNATURE).</p>
+        <div class="form-grid">
+            <div><label class="f">Final contract file<span class="req">*</span></label><InputFile class="form-control" OnChange="@(e => _final = e.File.ToUpload())" /></div>
+        </div>
+        <div class="btn-row"><button class="btn btn-primary" disabled="@(Busy || _final is null)" @onclick="Agree">Contract agreed — start signature</button></div>
+    </div>
+}
+
+@if (isLegal && P.ContractStatus == ContractStatus.AwaitingSignature)
+{
+    <div class="card-x action">
+        <h2>CONTRACT SIGNED</h2>
+        <p class="small muted">Final value comes from the locked commercial terms (v@terms.Version: @Labels.Money(terms.ContractValue)). Signing closes Phase 5 and starts Finance with the client payment schedule.</p>
+        <div class="form-grid">
+            <div><label class="f">Signed contract<span class="req">*</span></label><InputFile class="form-control" OnChange="@(e => _sign.SignedContract = e.File.ToUpload())" /></div>
+            <div><label class="f">Contract number<span class="req">*</span></label><input class="form-control" @bind="_sign.ContractNumber" /></div>
+            <div><label class="f">Contract date<span class="req">*</span></label><input type="date" class="form-control" @bind="_sign.ContractDate" /></div>
+            <div><label class="f">Effective date<span class="req">*</span></label><input type="date" class="form-control" @bind="_sign.EffectiveDate" /></div>
+            <div><label class="f">VAT treatment</label><input class="form-control" @bind="_sign.VatTreatment" /></div>
+            <div><label class="f">VAT %</label><input type="number" class="form-control" @bind="_sign.VatRatePct" /></div>
+            <div><label class="f">Final value</label><input class="form-control" disabled value="@Labels.Money2(terms.ContractValue)" /></div>
+            <div><label class="f">Contractual deadlines</label><input class="form-control" disabled value="@($"Delivery {Ui.D(terms.DeliveryDeadline)} · installation {Ui.D(terms.InstallationDeadline)}")" /></div>
+        </div>
+        <h3 class="mt-3">Client payment schedule<span class="req" style="color:var(--bad)">*</span></h3>
+        <table class="t">
+            <thead><tr><th>Instalment</th><th class="num">%</th><th>Triggered by</th><th class="num">Payment term (days)</th><th class="num">Net amount</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var s in _sign.Schedule)
+                {
+                    <tr>
+                        <td><input class="form-control form-control-sm" @bind="s.Name" /></td>
+                        <td class="num"><input type="number" class="form-control form-control-sm" style="width:80px" @bind="s.Percent" /></td>
+                        <td><select class="form-select form-select-sm" @bind="s.Trigger">@foreach (var t in Enum.GetValues<InstalmentTrigger>()) { <option value="@t">@t.Humanize()</option> }</select></td>
+                        <td class="num"><input type="number" class="form-control form-control-sm" style="width:80px" @bind="s.PaymentTermDays" /></td>
+                        <td class="num">@Labels.Money2(terms.ContractValue * s.Percent / 100)</td>
+                        <td><button class="btn btn-sm btn-link text-danger" @onclick="@(() => _sign.Schedule.Remove(s))">Remove</button></td>
+                    </tr>
+                }
+            </tbody>
+            <tfoot><tr><td>Total</td><td class="num @(_sign.Schedule.Sum(s => s.Percent) != 100 ? "text-danger" : "")">@_sign.Schedule.Sum(s => s.Percent).ToString("0.##")%</td><td colspan="4"></td></tr></tfoot>
+        </table>
+        <div class="btn-row">
+            <button class="btn btn-sm btn-outline-secondary" @onclick="@(() => _sign.Schedule.Add(new InstalmentInput { Name = "Instalment", Trigger = InstalmentTrigger.Delivery }))">Add instalment</button>
+            <span style="flex:1"></span>
+            <button class="btn btn-success" disabled="@Busy" @onclick="Sign">Register signed contract</button>
+        </div>
+    </div>
+}
+
+@if (P.ContractStatus == ContractStatus.Signed)
+{
+    <div class="card-x">
+        <div class="card-head"><h2>Signed contract</h2><Pill Text="CONTRACT SIGNED" Tone="green" /></div>
+        <dl class="facts">
+            <dt>Contract number</dt><dd class="mono">@c.ContractNumber</dd>
+            <dt>Contract date</dt><dd>@Ui.D(c.ContractDate)</dd>
+            <dt>Effective date</dt><dd>@Ui.D(c.EffectiveDate)</dd>
+            <dt>Final value</dt><dd>@Labels.Money2(c.FinalValue) + VAT @c.VatRatePct.ToString("0.##")% (@Labels.Money2(c.VatAmount)) · @c.VatTreatment</dd>
+            <dt>Signed document</dt><dd><FileLink Id="c.SignedDocumentId" Text="open" /></dd>
+        </dl>
+    </div>
+}
+
+@code {
+    private TermsChangeInput? _change;
+    private ContractCommentInput? _comment;
+    private int? _sendVersion;
+    private string? _to, _msg, _draftNotes;
+    private FileUpload? _final;
+    private readonly SignContractInput _sign = new();
+
+    protected override void OnParametersSet()
+    {
+        _to ??= P.Customer?.Email;
+        _msg ??= $"Dear {P.Customer?.ContactPerson},\n\nPlease find attached the contract for {P.Name} for your review.\n\nKind regards,\n{Me.Name}";
+        _sign.ContractDate ??= Wf.Today;
+        _sign.EffectiveDate ??= Wf.Today;
+        if (_sign.VatRatePct == 20m && P.Contract is not null) _sign.VatRatePct = P.Contract.VatRatePct;
+    }
+
+    private async Task RequestChange()
+    {
+        if (await Run(() => Wf.RequestCommercialTermsChangeAsync(Me.Id, P.Id, _change!), "Sent to the CEO — Legal keeps working on the current terms until decided.")) _change = null;
+    }
+
+    private Task UploadDraft(InputFileChangeEventArgs e) =>
+        Run(() => Wf.UploadContractDraftAsync(Me.Id, P.Id, e.File.ToUpload(), _draftNotes), "Draft uploaded. Send it to the client when ready.");
+
+    private async Task SendVersion(int id)
+    {
+        if (await Run(() => Wf.SendContractVersionAsync(Me.Id, id, _to ?? "", _msg ?? ""), "Sent — follow-up task 5.3 created.")) _sendVersion = null;
+    }
+
+    private async Task RecordComment()
+    {
+        if (await Run(() => Wf.RecordContractCommentAsync(Me.Id, P.Id, _comment!), "Client comment recorded.")) _comment = null;
+    }
+
+    private Task Agree() => Run(() => Wf.MarkContractAgreedAsync(Me.Id, P.Id, _final!, null), "CONTRACT AGREED → AWAITING SIGNATURE.");
+    private Task Sign() => Run(() => Wf.MarkContractSignedAsync(Me.Id, P.Id, _sign), "CONTRACT SIGNED — Phase 5 closed; Finance has the first invoice task.");
+}

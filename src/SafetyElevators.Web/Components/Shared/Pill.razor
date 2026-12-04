@@ -1,0 +1,7 @@
+<span class="pill @Tone" title="@Title">@Text</span>
+
+@code {
+    [Parameter] public string Text { get; set; } = "";
+    [Parameter] public string Tone { get; set; } = "";
+    [Parameter] public string? Title { get; set; }
+}

@@ -1,0 +1,28 @@
+# Render Blueprint — in the Render dashboard choose New → Blueprint and select this repository.
+services:
+  - type: web
+    name: safety-elevators
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    region: frankfurt          # closest Render region to Albania
+    healthCheckPath: /healthz
+    autoDeploy: true
+
+    # FREE plan: the service sleeps after 15 minutes without visitors and its files are wiped on every
+    # restart or deploy, so the demo data is re-created each time. Good for a demo, not for real data.
+    plan: free
+
+    # To KEEP data between restarts and deploys, use a paid plan with a persistent disk instead:
+    # comment out "plan: free" above and uncomment these lines.
+    # plan: starter
+    # disk:
+    #   name: data
+    #   mountPath: /app/data
+    #   sizeGB: 1
+
+    envVars:
+      # Visitors must enter this code once before they can use the demo sign-in.
+      # Render generates a random value; read it (or replace it with your own) under the service's Environment tab.
+      - key: Demo__AccessCode
+        generateValue: true

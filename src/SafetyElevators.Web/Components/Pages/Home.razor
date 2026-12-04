@@ -1,0 +1,108 @@
+﻿@page "/"
+@inject WorkflowService Wf
+@inject ReportService Reports
+
+<PageTitle>Dashboard · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <div>
+        <div class="eyebrow">@Me.Role.Humanize()</div>
+        <h1>Good @(DateTime.Now.Hour < 12 ? "morning" : DateTime.Now.Hour < 18 ? "afternoon" : "evening"), @Me.Name.Split(' ')[0]</h1>
+        <div class="sub">@Wf.Today.ToString("dddd, dd MMMM yyyy")</div>
+    </div>
+    @if (Me.Role is Role.SalesAgent or Role.CommercialManager or Role.Ceo)
+    {
+        <div class="btn-row" style="margin:0">
+            <a class="btn btn-outline-secondary" href="customers/new">Register customer</a>
+            <a class="btn btn-primary" href="projects/new">New project</a>
+        </div>
+    }
+</div>
+
+<div class="grid g4" style="margin-bottom: 16px;">
+    <div class="kpi"><div class="l">My open tasks</div><div class="v">@_tasks.Count</div></div>
+    <div class="kpi @(_overdue > 0 ? "bad" : "")"><div class="l">Overdue</div><div class="v">@_overdue</div></div>
+    @if (Me.Role is Role.Ceo or Role.CommercialManager)
+    {
+        <div class="kpi @(_approvals > 0 ? "bad" : "")"><div class="l">Approvals waiting</div><div class="v">@_approvals</div></div>
+    }
+    else
+    {
+        <div class="kpi"><div class="l">Due this week</div><div class="v">@_tasks.Count(t => t.DueDate is { } d && d >= Wf.Today && d <= Wf.Today.AddDays(7))</div></div>
+    }
+    <div class="kpi"><div class="l">Active projects</div><div class="v">@_active</div></div>
+</div>
+
+<div class="grid" style="grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);">
+    <div>
+        <div class="card-x">
+            <div class="card-head">
+                <h2>My tasks</h2>
+                <a href="tasks" class="small">All tasks →</a>
+            </div>
+            <TaskRows Tasks="_tasks.Take(10).ToList()" Today="Wf.Today" Empty="No open tasks — the system will bring work to you when a project reaches your step." />
+        </div>
+
+        <div class="card-x flush">
+            <h2>Pipeline</h2>
+            <div class="table-wrap">
+                <table class="t">
+                    <thead><tr><th>Status</th><th class="num">Projects</th><th class="num">Quoted value</th><th style="width:40%"></th></tr></thead>
+                    <tbody>
+                        @foreach (var r in _pipeline.Where(r => r.Count > 0))
+                        {
+                            <tr class="clickable" @onclick="@(() => Nav.NavigateTo($"/projects?status={r.Status}"))">
+                                <td><Pill Text="@r.Status.Humanize()" Tone="@Ui.Tone(r.Status)" /></td>
+                                <td class="num">@r.Count</td>
+                                <td class="num">@Labels.Money(r.QuotedValue)</td>
+                                <td><div class="bar"><span class="c1" style="width:@(Pct(r.Count))%"></span></div></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div>
+        <div class="card-x">
+            <div class="card-head">
+                <h2>Notifications</h2>
+                <a href="notifications" class="small">All →</a>
+            </div>
+            @if (_notes.Count == 0) { <div class="empty">No notifications.</div> }
+            @foreach (var (n, read) in _notes)
+            {
+                <div class="task-row">
+                    <div class="body">
+                        @if (n.Link is not null) { <a href="@n.Link"><b style="@(read ? "font-weight:500" : "")">@n.Title</b></a> } else { <b>@n.Title</b> }
+                        @if (n.IsAlert) { <Pill Text="Alert" Tone="red" /> }
+                        <div class="small muted pre">@Short(n.Body)</div>
+                        <div class="small muted">@Ui.DT(n.CreatedAt)</div>
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] public AppUser Me { get; set; } = default!;
+    [Inject] private NavigationManager Nav { get; set; } = default!;
+    private List<WorkTask> _tasks = [];
+    private List<PipelineRow> _pipeline = [];
+    private List<(Notification N, bool Read)> _notes = [];
+    private int _overdue, _approvals, _active;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _tasks = await Wf.GetTasksAsync(Me);
+        _overdue = _tasks.Count(t => t.IsOverdue(Wf.Today));
+        _approvals = Me.Role is Role.Ceo or Role.CommercialManager ? (await Wf.GetApprovalsAsync(Me, true)).Count : 0;
+        _pipeline = await Reports.PipelineAsync();
+        _active = _pipeline.Where(r => r.Status is not (ProjectStatus.ClosedLost)).Sum(r => r.Count);
+        _notes = await Wf.GetNotificationsAsync(Me, 8);
+    }
+
+    private int Pct(int n) => _pipeline.Max(r => r.Count) is var max and > 0 ? n * 100 / max : 0;
+    private static string Short(string s) => s.Length > 180 ? s[..180] + "…" : s;
+}

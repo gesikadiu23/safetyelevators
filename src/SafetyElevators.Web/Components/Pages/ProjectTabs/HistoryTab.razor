@@ -1,0 +1,27 @@
+<div class="grid" style="grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);">
+    <div class="card-x">
+        <h2>Project history</h2>
+        <p class="small muted">The system keeps the history — no phone calls needed to ask what happened.</p>
+        <ul class="timeline">
+            @foreach (var e in P.Events)
+            {
+                <li>
+                    <div class="when">@Ui.DT(e.At) · @(e.Actor?.Name ?? "System")</div>
+                    <b>@e.Action</b>
+                    @if (e.FromStatus is not null) { <span> — @e.FromStatus → <b>@e.ToStatus</b></span> }
+                    @if (!string.IsNullOrWhiteSpace(e.Details)) { <div class="small pre">@e.Details</div> }
+                </li>
+            }
+        </ul>
+    </div>
+    <div class="card-x">
+        <h2>All tasks</h2>
+        <TaskRows Tasks="P.Tasks" Today="Today" ShowProject="false" />
+    </div>
+</div>
+
+@code {
+    [Parameter] public Project P { get; set; } = default!;
+    [Inject] private WorkflowService Wf { get; set; } = default!;
+    private DateOnly Today => Wf.Today;
+}

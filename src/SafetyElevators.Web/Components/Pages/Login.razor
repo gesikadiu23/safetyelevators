@@ -1,0 +1,70 @@
+@page "/login"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@layout EmptyLayout
+@inject WorkflowService Wf
+@inject AccessGate Gate
+
+<PageTitle>Sign in · Safety Elevators</PageTitle>
+
+<div style="max-width: 860px; margin: 48px auto; padding: 0 16px;">
+    <div class="eyebrow">Safety Elevators</div>
+    <h1 style="font-size: 1.8rem; margin: 6px 0 6px;">Operations system</h1>
+    <p class="muted" style="max-width: 620px;">
+        Demo sign-in: choose who you are. Each role sees its own tasks — the workflow moves work between
+        Sales, Quotation, the CEO, Legal, Engineering, Finance and Production.
+    </p>
+
+    <form method="post" action="/auth/login">
+        <AntiforgeryToken />
+        <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+
+        @if (Error == "code")
+        {
+            <div class="alert-x err" style="max-width: 420px;">That access code is not correct.</div>
+        }
+        else if (Error == "expired")
+        {
+            <div class="alert-x warn" style="max-width: 420px;">The sign-in page had expired. Please choose your user again.</div>
+        }
+        @if (_needCode)
+        {
+            <div class="card-x" style="max-width: 420px; margin-top: 16px;">
+                <label class="f" for="accessCode">Access code<span class="req">*</span></label>
+                <input id="accessCode" name="accessCode" type="password" class="form-control" autocomplete="current-password" required autofocus />
+                <div class="small muted mt-1">Asked once per browser, then remembered for 30 days.</div>
+            </div>
+        }
+
+        <div class="grid g3" style="margin-top: 24px;">
+            @foreach (var u in _users)
+            {
+                <button type="submit" name="userId" value="@u.Id" class="card-x text-start" style="cursor:pointer; margin:0;">
+                    <div style="display:flex; gap:12px; align-items:center;">
+                        <div class="avatar" style="background: var(--accent);">@u.Initials</div>
+                        <div>
+                            <b>@u.Name</b><br />
+                            <span class="muted small">@u.Role.Humanize()</span>
+                        </div>
+                    </div>
+                </button>
+            }
+        </div>
+    </form>
+</div>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromQuery] private string? ReturnUrl { get; set; }
+    [SupplyParameterFromQuery] private string? Error { get; set; }
+
+    private List<AppUser> _users = [];
+    private bool _needCode;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _users = await Wf.GetUsersAsync();
+        _needCode = !Gate.HasPassed(HttpContext);
+        if (!AccessGate.IsLocalUrl(ReturnUrl)) ReturnUrl = "/";
+    }
+}

@@ -1,0 +1,130 @@
+@page "/quotations/{Id:int}/print"
+@layout EmptyLayout
+@inject WorkflowService Wf
+
+<PageTitle>@(_q?.Number ?? "Quotation")</PageTitle>
+
+@if (_q is null || _p is null)
+{
+    <div class="p-5 muted">Quotation not found.</div>
+    return;
+}
+
+<div class="no-print" style="max-width:900px; margin: 20px auto 0; display:flex; gap:8px; justify-content:flex-end;">
+    <a class="btn btn-link" href="/projects/@_p.Id?tab=quotation">Back to project</a>
+    <button class="btn btn-primary" onclick="window.print()">Print / save as PDF</button>
+</div>
+
+<div class="doc">
+    <div class="doc-head">
+        <div>
+            <div style="font-size:1.4rem; font-weight:700; color: var(--navy)">SAFETY ELEVATORS</div>
+            <div class="small muted">Authorised Hyundai Elevator partner</div>
+        </div>
+        <div style="text-align:right">
+            <div class="eyebrow">Quotation</div>
+            <div class="mono" style="font-size:1.1rem; font-weight:700">@_q.Number</div>
+            <div class="small">Date: @Ui.D(_q.CreatedAt) · Valid @_q.ValidityDays days</div>
+            @if (_q.Status is QuotationStatus.Draft or QuotationStatus.PendingApproval or QuotationStatus.Rejected)
+            {
+                <div class="small text-danger fw-bold">DRAFT — NOT APPROVED</div>
+            }
+        </div>
+    </div>
+
+    <div class="grid g2" style="margin-bottom:20px">
+        <div>
+            <div class="eyebrow">To</div>
+            <b>@_p.Customer?.CompanyName</b><br />
+            NIPT @_p.Customer?.RegistrationNo<br />
+            @_p.Customer?.Address<br />
+            Attn. @_p.Customer?.ContactPerson, @_p.Customer?.ContactPosition
+        </div>
+        <div>
+            <div class="eyebrow">Project</div>
+            <b>@_p.Name</b><br />
+            @_p.Location<br />
+            Ref. @_p.Code@(_p.HyundaiReference is null ? "" : $" / Hyundai {_p.HyundaiReference}")<br />
+            Sales: @_p.SalesAgent?.Name
+        </div>
+    </div>
+
+    <p>Dear @_p.Customer?.ContactPerson, thank you for your enquiry. We are pleased to submit our technical and commercial offer for the supply and installation of @_q.Lines.Count Hyundai elevator(s).</p>
+
+    <h3 class="mt-4">1. Technical specification</h3>
+    <table class="t small">
+        <thead><tr><th>No.</th><th>Type</th><th>Capacity</th><th>Speed</th><th>Stops / travel</th><th>Shaft W×D</th><th>Pit / OH</th><th>Door</th><th>Drive</th><th>Drawing</th></tr></thead>
+        <tbody>
+            @foreach (var l in _q.Lines)
+            {
+                var e = _p.Elevators.FirstOrDefault(x => x.Id == l.ElevatorId);
+                <tr>
+                    <td><b>@l.ElevatorNumber</b></td>
+                    <td>@e?.Type</td>
+                    <td>@e?.CapacityKg kg / @e?.Persons p.</td>
+                    <td>@e?.Speed m/s</td>
+                    <td>@e?.Stops / @e?.TravelHeightMm mm</td>
+                    <td>@e?.ShaftWidthMm × @e?.ShaftDepthMm</td>
+                    <td>@e?.PitDepthMm / @e?.OverheadMm</td>
+                    <td>@e?.DoorOpening</td>
+                    <td>@(e?.MachineRoom == MachineRoomType.MRL ? "MRL" : "MR")</td>
+                    <td>@(l.DrawingRef ?? "—")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    @{
+        var devs = _p.Deviations.Where(d => d.Stage == DeviationStage.Quotation).ToList();
+    }
+    @if (devs.Count > 0)
+    {
+        <p class="small mt-2"><b>Technical deviations from the enquiry:</b></p>
+        <ul class="small">
+            @foreach (var d in devs)
+            {
+                <li>@(d.Elevator?.Number ?? "All"): @d.Subject — requested “@d.CustomerRequirement”, offered “@d.HyundaiProposedSolution” (@d.Difference)@(d.CustomerDecision == CustomerDecision.Approved ? " — accepted by client" : "")</li>
+            }
+        </ul>
+    }
+
+    <h3 class="mt-4">2. Price</h3>
+    <table class="t">
+        <thead><tr><th>Item</th><th>Description</th><th class="num">Price (EUR, excl. VAT)</th></tr></thead>
+        <tbody>
+            @foreach (var l in _q.Lines)
+            {
+                <tr><td>@l.ElevatorNumber</td><td>@l.SpecSummary — supply, installation, testing &amp; certification</td><td class="num">@l.SellingPrice.ToString("N2")</td></tr>
+            }
+        </tbody>
+        <tfoot><tr><td colspan="2">Total</td><td class="num">@_q.TotalSellingPrice.ToString("N2")</td></tr></tfoot>
+    </table>
+    <p class="small muted">Prices exclude VAT (@Wf.Settings.DefaultVatRatePct.ToString("0")%).</p>
+
+    <h3 class="mt-4">3. Commercial conditions</h3>
+    <dl class="facts">
+        <dt>Payment terms</dt><dd>@_q.PaymentTerms</dd>
+        <dt>Delivery</dt><dd>@_q.DeliveryTerms</dd>
+        <dt>Warranty</dt><dd>@_q.Warranty</dd>
+        <dt>Validity</dt><dd>@_q.ValidityDays days from @Ui.D(_q.CreatedAt)</dd>
+        @if (!string.IsNullOrWhiteSpace(_q.Notes)) { <dt>Notes</dt><dd class="pre">@_q.Notes</dd> }
+    </dl>
+
+    <div class="grid g2" style="margin-top:48px">
+        <div>For Safety Elevators<br /><br />______________________<br />@_p.SalesAgent?.Name</div>
+        <div>Accepted by the client<br /><br />______________________<br />Name, date, stamp</div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private Quotation? _q;
+    private Project? _p;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (await Wf.GetQuotationProjectIdAsync(Id) is not { } projectId) return;
+        _p = await Wf.GetProjectAsync(projectId);
+        _q = _p?.Quotations.FirstOrDefault(q => q.Id == Id);
+        if (_q is not null) _q.Lines = _q.Lines.OrderBy(l => l.ElevatorNumber).ToList();
+    }
+}

@@ -1,0 +1,66 @@
+@page "/customers/{Id:int}"
+@inject CustomerService Customers
+@inject NavigationManager Nav
+
+<PageTitle>@(_c?.CompanyName ?? "Customer") · Safety Elevators</PageTitle>
+
+@if (_c is null)
+{
+    <div class="empty">Customer not found.</div>
+    return;
+}
+
+<div class="page-head">
+    <div>
+        <div class="eyebrow">Customer · NIPT <span class="mono">@_c.RegistrationNo</span></div>
+        <h1>@_c.CompanyName</h1>
+        <div class="sub">Responsible agent: @_c.ResponsibleAgent?.Name · registered @Ui.D(_c.CreatedAt)</div>
+    </div>
+    @if (Me.Role is Role.SalesAgent or Role.CommercialManager or Role.Ceo)
+    {
+        <div class="btn-row" style="margin:0">
+            <a class="btn btn-outline-secondary" href="customers/@Id/edit">Edit</a>
+            <a class="btn btn-primary" href="projects/new?customerId=@Id">New project</a>
+        </div>
+    }
+</div>
+
+<div class="grid g2">
+    <div class="card-x">
+        <h2>Details</h2>
+        <dl class="facts">
+            <dt>Address</dt><dd>@_c.Address</dd>
+            <dt>Website</dt><dd>@(_c.Website ?? "—")</dd>
+            <dt>Contact</dt><dd>@_c.ContactPerson, @_c.ContactPosition</dd>
+            <dt>Telephone</dt><dd>@_c.Phone</dd>
+            <dt>Email</dt><dd>@_c.Email</dd>
+            <dt>Lead source</dt><dd>@_c.LeadSource</dd>
+            <dt>Notes</dt><dd class="pre">@(_c.Notes ?? "—")</dd>
+        </dl>
+    </div>
+    <div class="card-x flush">
+        <h2>Projects</h2>
+        <table class="t">
+            <thead><tr><th>Project</th><th>Agent</th><th>Status</th></tr></thead>
+            <tbody>
+                @foreach (var p in _c.Projects.OrderByDescending(p => p.CreatedAt))
+                {
+                    <tr class="clickable" @onclick="@(() => Nav.NavigateTo($"/projects/{p.Id}"))">
+                        <td><b>@p.Name</b><div class="small muted mono">@p.Code</div></td>
+                        <td>@p.SalesAgent?.Name</td>
+                        <td><Pill Text="@p.Status.Humanize()" Tone="@Ui.Tone(p.Status)" /></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (_c.Projects.Count == 0) { <div class="empty px-3">No projects yet.</div> }
+    </div>
+</div>
+
+@code {
+    [Parameter] public int Id { get; set; }
+    [CascadingParameter] public AppUser Me { get; set; } = default!;
+    private Customer? _c;
+
+    protected override async Task OnParametersSetAsync() => _c = await Customers.GetAsync(Id);
+}

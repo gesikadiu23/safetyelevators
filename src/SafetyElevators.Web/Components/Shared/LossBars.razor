@@ -1,0 +1,30 @@
+@* Horizontal stacked bars: confirmed (series 1) vs assumed (series 2) count per category.
+   Counts are printed as text beside each bar so identity never relies on colour alone. *@
+<div class="card-x">
+    <h3>@Title</h3>
+    <div class="hbars">
+        @foreach (var r in Rows)
+        {
+            <div class="hb-row" tabindex="0">
+                <div class="hb-label">@r.Label</div>
+                <div class="hb-track">
+                    @if (r.Confirmed > 0) { <span class="hb-seg s1 @(r.Assumed == 0 ? "end" : "")" style="width:@W(r.Confirmed)%"></span> }
+                    @if (r.Assumed > 0) { <span class="hb-seg s2 end" style="width:@W(r.Assumed)%"></span> }
+                    <span class="hb-val">@r.Total</span>
+                </div>
+                <div class="hb-sub">@r.Confirmed confirmed · @r.Assumed assumed</div>
+                <div class="hb-tip">@r.Label: @r.Total lost — @r.Confirmed confirmed by client, @r.Assumed assumed by agent</div>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter, EditorRequired] public List<CountRow> Rows { get; set; } = [];
+
+    private int Max => Math.Max(1, Rows.Count == 0 ? 1 : Rows.Max(r => r.Total));
+
+    // Bars use ~85% of the track at most, leaving room for the total at the tip.
+    private double W(int v) => Math.Round(85.0 * v / Max, 2);
+}

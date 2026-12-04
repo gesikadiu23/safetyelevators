@@ -1,0 +1,20 @@
+@if (!string.IsNullOrEmpty(Error))
+{
+    <div class="alert-x err" role="alert">
+        <b>@Error</b>
+        @if (Errors.Count > 0)
+        {
+            <ul>@foreach (var e in Errors) { <li>@e</li> }</ul>
+        }
+    </div>
+}
+else if (!string.IsNullOrEmpty(Success))
+{
+    <div class="alert-x ok" role="status">@Success</div>
+}
+
+@code {
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public IReadOnlyList<string> Errors { get; set; } = [];
+    [Parameter] public string? Success { get; set; }
+}

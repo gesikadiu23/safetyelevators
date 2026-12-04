@@ -1,0 +1,19 @@
+<div><label class="f">Project name<span class="req">*</span></label><input class="form-control" @bind="P.Name" /></div>
+<div><label class="f">Location<span class="req">*</span></label><input class="form-control" @bind="P.Location" /></div>
+<div><label class="f">Developer / Investor<span class="req">*</span></label><input class="form-control" @bind="P.Developer" /></div>
+<div><label class="f">Architect / Consultant</label><input class="form-control" @bind="P.Architect" /></div>
+<div>
+    <label class="f">Project phase<span class="req">*</span></label>
+    <select class="form-select" @bind="P.Phase">
+        @foreach (var ph in Enum.GetValues<ProjectPhase>()) { <option value="@ph">@ph</option> }
+    </select>
+</div>
+<div><label class="f">Expected order date<span class="req">*</span></label><input type="date" class="form-control" @bind="P.ExpectedOrderDate" /></div>
+<div><label class="f">Expected installation date<span class="req">*</span></label><input type="date" class="form-control" @bind="P.ExpectedInstallationDate" /></div>
+<div><label class="f">Total number of elevators<span class="req">*</span></label><input type="number" min="1" class="form-control" @bind="P.TotalElevators" /></div>
+<div class="wide"><label class="f">Known competitors</label><input class="form-control" @bind="P.KnownCompetitors" placeholder="e.g. Schindler, KONE" /></div>
+<div class="wide"><label class="f">Specific customer requirements</label><textarea class="form-control" rows="3" @bind="P.CustomerRequirements"></textarea></div>
+
+@code {
+    [Parameter] public Project P { get; set; } = default!;
+}

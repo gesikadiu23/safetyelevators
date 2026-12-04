@@ -1,0 +1,51 @@
+@page "/customers"
+@inject CustomerService CustomerSvc
+@inject NavigationManager Nav
+
+<PageTitle>Customers · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <div>
+        <h1>Customers</h1>
+        <div class="sub">Each company is registered once — the duplicate check runs on NIPT, name, website, email and phone.</div>
+    </div>
+    @if (Me.Role is Role.SalesAgent or Role.CommercialManager or Role.Ceo)
+    {
+        <a class="btn btn-primary" href="customers/new">Register customer</a>
+    }
+</div>
+
+<div class="card-x">
+    <input class="form-control" placeholder="Search by company, NIPT or contact…" @bind="_q" @bind:event="oninput" @bind:after="LoadAsync" />
+</div>
+
+<div class="card-x flush">
+    <div class="table-wrap">
+        <table class="t">
+            <thead><tr><th>Company</th><th>NIPT</th><th>Contact</th><th>Lead source</th><th>Responsible agent</th><th class="num">Projects</th></tr></thead>
+            <tbody>
+                @foreach (var c in _list)
+                {
+                    <tr class="clickable" @onclick="@(() => Nav.NavigateTo($"/customers/{c.Id}"))">
+                        <td><b>@c.CompanyName</b><div class="small muted">@c.Address</div></td>
+                        <td class="mono">@c.RegistrationNo</td>
+                        <td>@c.ContactPerson<div class="small muted">@c.ContactPosition · @c.Phone</div></td>
+                        <td>@c.LeadSource</td>
+                        <td>@c.ResponsibleAgent?.Name</td>
+                        <td class="num">@c.Projects.Count</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (_list.Count == 0) { <div class="empty px-3">No customers found.</div> }
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] public AppUser Me { get; set; } = default!;
+    private string? _q;
+    private List<Customer> _list = [];
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private async Task LoadAsync() => _list = await CustomerSvc.SearchAsync(_q);
+}

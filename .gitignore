@@ -1,0 +1,15 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+TestResults/
+
+# Runtime data: SQLite database and uploaded files
+**/App_Data/
+*.db
+*.db-shm
+*.db-wal
+
+.claude/settings.local.json

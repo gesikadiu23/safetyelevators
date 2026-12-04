@@ -1,0 +1,177 @@
+@inherits ProjectTabBase
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@if (!P.IsWon)
+{
+    <div class="alert-x info">Technical verification begins only after the customer has confirmed they will proceed with us.</div>
+    return;
+}
+
+@{
+    var isEng = Is(Role.Engineer);
+    var open = P.TechnicalStatus is TechnicalStatus.SiteVerification or TechnicalStatus.TechnicalDeviation;
+    var tDevs = P.Deviations.Where(d => d.Stage == DeviationStage.TechnicalVerification).OrderByDescending(d => d.CreatedAt).ToList();
+}
+
+<div class="gate @(P.TechnicalStatus == TechnicalStatus.TechnicallyVerified ? "pass" : "")" style="margin-bottom:16px">
+    <div class="g-icon">@(P.TechnicalStatus == TechnicalStatus.TechnicallyVerified ? "✓" : "4")</div>
+    <div>
+        <b>Gate: Technically verified</b>
+        <div class="small muted">
+            @if (P.TechnicalStatus == TechnicalStatus.TechnicallyVerified)
+            {
+                <span>Verified by @P.VerifiedByEngineer?.Name on @Ui.D(P.VerificationDate). @P.VerificationNotes</span>
+            }
+            else
+            {
+                <span>Site Visit → Measurements → Verification → Drawing Check. @(Wf.Settings.RequireTechnicalVerificationBeforeHyundaiAdvance ? "The Hyundai production order (advance payment) waits for this gate." : "")</span>
+            }
+        </div>
+    </div>
+    <div class="ms-auto"><Pill Text="@P.TechnicalStatus.Humanize()" Tone="@Ui.Tone(P.TechnicalStatus)" /></div>
+</div>
+
+<div class="card-x flush">
+    <h2>Site measurements vs specification</h2>
+    <div class="table-wrap">
+        <table class="t">
+            <thead><tr><th>Elevator</th><th>Shaft W × D</th><th>Pit</th><th>Overhead</th><th>Travel</th><th>Measured</th><th>Final drawing</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var e in P.Elevators)
+                {
+                    var m = e.SiteMeasurement;
+                    var final = P.Drawings.FirstOrDefault(d => d.ElevatorId == e.Id && d.Status == DrawingStatus.FinalApproved);
+                    var candidate = P.Drawings.Where(d => d.ElevatorId == e.Id && d.Status is DrawingStatus.Received or DrawingStatus.InternalReview or DrawingStatus.ReadyForCustomer)
+                        .OrderByDescending(d => d.Revision).FirstOrDefault();
+                    <tr>
+                        <td><b>@e.Number</b><div class="small muted">@e.Type</div></td>
+                        <td>@Cmp(e.ShaftWidthMm, m?.ShaftWidthMm) × @Cmp(e.ShaftDepthMm, m?.ShaftDepthMm)</td>
+                        <td>@Cmp(e.PitDepthMm, m?.PitDepthMm)</td>
+                        <td>@Cmp(e.OverheadMm, m?.OverheadMm)</td>
+                        <td>@Cmp(e.TravelHeightMm, m?.TravelHeightMm)</td>
+                        <td>@(m is null ? "—" : Ui.D(m.MeasuredOn))</td>
+                        <td>
+                            @if (final is not null) { <Pill Text="@($"Rev.{final.Revision:00} final")" Tone="green" /> <FileLink Id="final.DocumentId" Text="open" /> }
+                            else if (candidate is not null) { <span class="small">Rev.@candidate.Revision.ToString("00") <FileLink Id="candidate.DocumentId" Text="open" /></span> }
+                            else { <span class="muted small">none received</span> }
+                        </td>
+                        <td class="nowrap">
+                            @if (isEng && open)
+                            {
+                                <button class="btn btn-sm btn-outline-primary" @onclick="@(() => EditMeasure(e))">Measure</button>
+                                @if (final is null && candidate is not null)
+                                {
+                                    <button class="btn btn-sm btn-outline-success ms-1" @onclick="@(() => ApproveDrawing(candidate.Id))">Approve Rev.@candidate.Revision.ToString("00") as final</button>
+                                }
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <div class="small muted" style="padding: 8px 20px 14px;">Values shown as specified → <b>measured</b>. Differences are highlighted; raise a technical deviation if they matter.</div>
+</div>
+
+@if (_measureFor is not null)
+{
+    <div class="card-x action">
+        <h2>Site measurement — @_measureFor.Number</h2>
+        <div class="form-grid">
+            <div><label class="f">Shaft width (spec @_measureFor.ShaftWidthMm)</label><input type="number" class="form-control" @bind="_m.ShaftWidthMm" /></div>
+            <div><label class="f">Shaft depth (spec @_measureFor.ShaftDepthMm)</label><input type="number" class="form-control" @bind="_m.ShaftDepthMm" /></div>
+            <div><label class="f">Pit depth (spec @_measureFor.PitDepthMm)</label><input type="number" class="form-control" @bind="_m.PitDepthMm" /></div>
+            <div><label class="f">Overhead (spec @_measureFor.OverheadMm)</label><input type="number" class="form-control" @bind="_m.OverheadMm" /></div>
+            <div><label class="f">Travel height (spec @_measureFor.TravelHeightMm)</label><input type="number" class="form-control" @bind="_m.TravelHeightMm" /></div>
+            <div class="wide"><label class="f">Notes</label><input class="form-control" @bind="_m.Notes" /></div>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-primary" disabled="@Busy" @onclick="SaveMeasure">Save measurements</button>
+            <button class="btn btn-link" @onclick="@(() => _measureFor = null)">Cancel</button>
+        </div>
+    </div>
+}
+
+<div class="card-x flush">
+    <div class="card-head" style="padding: 16px 20px 0;">
+        <h2>Technical deviations</h2>
+        @if (isEng && open) { <button class="btn btn-sm btn-outline-primary" @onclick="@(() => _dev = _dev is null ? new() : null)">Raise TECHNICAL DEVIATION</button> }
+    </div>
+    @if (_dev is not null)
+    {
+        <div style="padding: 0 20px 16px;">
+            <DeviationForm Model="_dev" Elevators="P.Elevators" ShowHyundai="false" Technical="true" />
+            <div class="btn-row">
+                <button class="btn btn-primary" disabled="@Busy" @onclick="AddDeviation">Raise deviation</button>
+                <button class="btn btn-link" @onclick="@(() => _dev = null)">Cancel</button>
+            </div>
+        </div>
+    }
+    <DeviationTable Items="tDevs" P="P" Changed="Changed" />
+</div>
+
+<DocumentsPanel P="P" Changed="Changed" Title="Site documents" Categories="@(new[] { DocumentCategory.SiteMeasurementReport, DocumentCategory.Photo, DocumentCategory.Drawing, DocumentCategory.Other })" />
+
+@if (isEng && open)
+{
+    var missing = WorkflowService.ValidateVerification(P);
+    <div class="card-x action @(missing.Count > 0 ? "warn" : "")">
+        <h2>Close technical verification</h2>
+        @if (missing.Count > 0)
+        {
+            <ul class="checklist">@foreach (var x in missing) { <li>@x</li> }</ul>
+        }
+        else
+        {
+            <ul class="checklist">
+                <li class="ok">Site Measurement Report uploaded</li>
+                <li class="ok">All elevators measured, final drawing revisions approved</li>
+                <li class="ok">All deviations resolved and impacts approved</li>
+            </ul>
+        }
+        <label class="form-check mt-2"><input type="checkbox" class="form-check-input" @bind="_specsConfirmed" /> <span class="form-check-label">I confirm the final elevator specifications</span></label>
+        <textarea class="form-control mt-2" rows="2" placeholder="Verification notes" @bind="_notes"></textarea>
+        <div class="btn-row"><button class="btn btn-success" disabled="@Busy" @onclick="Verify">TECHNICALLY VERIFIED</button></div>
+    </div>
+}
+
+@code {
+    private Elevator? _measureFor;
+    private SiteMeasurementInput _m = new();
+    private DeviationInput? _dev;
+    private bool _specsConfirmed;
+    private string? _notes;
+
+    private RenderFragment Cmp(int? spec, int? measured) => __builder =>
+    {
+        if (measured is null) { <span>@spec</span> }
+        else if (measured == spec) { <span>@spec → <b>@measured</b></span> }
+        else { <span>@spec → <b class="text-danger">@measured</b></span> }
+    };
+
+    private void EditMeasure(Elevator e)
+    {
+        _measureFor = e;
+        var m = e.SiteMeasurement;
+        _m = new SiteMeasurementInput
+        {
+            ShaftWidthMm = m?.ShaftWidthMm ?? e.ShaftWidthMm, ShaftDepthMm = m?.ShaftDepthMm ?? e.ShaftDepthMm, PitDepthMm = m?.PitDepthMm ?? e.PitDepthMm,
+            OverheadMm = m?.OverheadMm ?? e.OverheadMm, TravelHeightMm = m?.TravelHeightMm ?? e.TravelHeightMm, Notes = m?.Notes
+        };
+    }
+
+    private async Task SaveMeasure()
+    {
+        if (await Run(() => Wf.RecordSiteMeasurementAsync(Me.Id, _measureFor!.Id, _m), $"{_measureFor!.Number} measured.")) _measureFor = null;
+    }
+
+    private Task ApproveDrawing(int id) => Run(() => Wf.ApproveFinalDrawingAsync(Me.Id, id), "Final approved drawing revision set.");
+
+    private async Task AddDeviation()
+    {
+        if (await Run(() => Wf.AddDeviationAsync(Me.Id, P.Id, _dev!), "TECHNICAL DEVIATION raised — routed for resolution.")) _dev = null;
+    }
+
+    private Task Verify() => Run(() => Wf.MarkTechnicallyVerifiedAsync(Me.Id, P.Id, _specsConfirmed, _notes), "TECHNICALLY VERIFIED — gate passed.");
+}

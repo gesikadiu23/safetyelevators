@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SafetyElevators.Core/SafetyElevators.Core.csproj" />
+    <Project Path="src/SafetyElevators.Web/SafetyElevators.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SafetyElevators.Tests/SafetyElevators.Tests.csproj" />
+  </Folder>
+</Solution>

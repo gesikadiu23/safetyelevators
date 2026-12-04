@@ -1,0 +1,322 @@
+@inherits ProjectTabBase
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@{
+    var released = P.Quotations.FirstOrDefault(q => q.Status == QuotationStatus.Released);
+    var followUp = OpenTask(TaskType.FollowUpClient);
+    var recontact = OpenTask(TaskType.RecontactClient);
+    var awaiting = P.Status is ProjectStatus.QuotationSent or ProjectStatus.AwaitingClientFeedback or ProjectStatus.UnderEvaluation or ProjectStatus.CommercialNegotiation;
+    var sent = P.Quotations.Where(q => q.SentAt != null).ToList();
+}
+
+@if (P.Quotations.All(q => q.ReleasedAt is null) && !P.IsClosed)
+{
+    <div class="alert-x info">No quotation has been released to Sales yet.</div>
+}
+
+@* TASK 3.1 *@
+@if (released is not null && P.Status == ProjectStatus.QuotationReady && IsProjectSales)
+{
+    <div class="card-x action">
+        <div class="card-head"><h2>Task 3.1 · Send quotation to client</h2><a href="/quotations/@released.Id/print" target="_blank">Preview @released.Number</a></div>
+        <p>Quotation <b class="mono">@released.Number</b> · <b>@Labels.Money(released.TotalSellingPrice)</b> + specifications + drawings
+            (@string.Join(", ", released.Lines.Where(l => l.DrawingRef != null).Select(l => l.DrawingRef)))</p>
+        <div class="form-grid">
+            <div><label class="f">Client email<span class="req">*</span></label><input class="form-control" @bind="_to" /></div>
+            <div class="wide"><label class="f">Message</label><textarea class="form-control" rows="3" @bind="_message"></textarea></div>
+        </div>
+        <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="@(() => Send(released))">Send through the system</button></div>
+    </div>
+}
+
+@* TASK 3.2 *@
+@if (followUp is not null && IsProjectSales && _mode is null)
+{
+    <div class="card-x action @(followUp.IsOverdue(Wf.Today) ? "warn" : "")">
+        <div class="card-head">
+            <h2>Task 3.2 · @followUp.Title</h2>
+            <span class="small @(followUp.IsOverdue(Wf.Today) ? "text-danger fw-bold" : "muted")">Due @Ui.D(followUp.DueDate)</span>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(followUp.Description)) { <p class="small muted pre">@followUp.Description</p> }
+        <p class="small">This task cannot be closed without selecting the follow-up outcome.</p>
+        <div class="choice">
+            @foreach (var (o, label) in Outcomes)
+            {
+                <label class="@(_fu.Outcome == o ? "on" : "")"><input type="radio" name="fu" @onchange="@(() => _fu.Outcome = o)" />@label</label>
+            }
+        </div>
+        <div class="form-grid mt-3">
+            @if (_fu.Outcome == FollowUpOutcome.UnderEvaluation)
+            {
+                <div><label class="f">Expected client decision date<span class="req">*</span></label><input type="date" class="form-control" @bind="_fu.ExpectedDecisionDate" /></div>
+            }
+            @if (_fu.Outcome == FollowUpOutcome.TechnicalChange)
+            {
+                <div class="wide"><label class="f">Technical clarification / change requested<span class="req">*</span></label><textarea class="form-control" rows="2" @bind="_fu.TechnicalChange"></textarea></div>
+            }
+            @if (_fu.Outcome == FollowUpOutcome.Counteroffer)
+            {
+                var last = sent.FirstOrDefault();
+                <div><label class="f">Client counteroffer (€)<span class="req">*</span></label><input type="number" class="form-control" @bind="_fu.CounterofferPrice" /></div>
+                @if (last is not null && _fu.CounterofferPrice is > 0 && Ui.SeesCosts(Me))
+                {
+                    var m = PriceCalculator.MarginPct(last.TotalCost, _fu.CounterofferPrice.Value);
+                    var who = PriceCalculator.RequiredApprover(m, Wf.Settings);
+                    <div class="small" style="align-self:end">Implied margin <b>@m.ToString("0.##")%</b> → @(who is null ? "no approval needed" : $"{who.Value.Humanize()} approval")</div>
+                }
+                else if (last is not null)
+                {
+                    <div class="small muted" style="align-self:end">Quoted: @Labels.Money(last.TotalSellingPrice) (@last.Number). The system routes it for approval if needed.</div>
+                }
+            }
+            <div class="wide"><label class="f">Notes</label><textarea class="form-control" rows="2" @bind="_fu.Notes"></textarea></div>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-primary" disabled="@Busy" @onclick="@(() => RecordFollowUp(followUp.Id))">Record outcome</button>
+            <span class="muted">or</span>
+            <button class="btn btn-outline-danger" @onclick="@(() => _mode = "lost")">E · Quotation rejected</button>
+            <button class="btn btn-success" @onclick="@(() => _mode = "won")">F · Client confirmed / won</button>
+        </div>
+    </div>
+}
+else if (awaiting && IsProjectSales && _mode is null && followUp is null)
+{
+    <div class="btn-row" style="margin-top:0; margin-bottom:16px;">
+        <button class="btn btn-outline-danger" @onclick="@(() => _mode = "lost")">Quotation rejected / lost</button>
+        <button class="btn btn-success" @onclick="@(() => _mode = "won")">Client confirmed / won</button>
+    </div>
+}
+
+@* E — Lost opportunity form *@
+@if (_mode == "lost")
+{
+    <div class="card-x action warn">
+        <h2>Lost Opportunity Form</h2>
+        <p class="small muted">A loss is business information, not just a closed project. Keep what the client confirmed separate from what you believe happened.</p>
+        <div class="form-grid">
+            <div>
+                <label class="f">Primary loss reason<span class="req">*</span></label>
+                <select class="form-select" @bind="_lost.PrimaryReason">
+                    <option value="">—</option>
+                    @foreach (var r in Enum.GetValues<LossReason>()) { <option value="@r">@r.Humanize()</option> }
+                </select>
+            </div>
+            <div>
+                <label class="f">Winning competitor<span class="req">*</span></label>
+                <select class="form-select" @bind="_lost.WinningCompetitor">
+                    <option value="">—</option>
+                    @foreach (var c in Enum.GetValues<Competitor>()) { <option value="@c">@c.Humanize()</option> }
+                </select>
+            </div>
+            <div><label class="f">Winning brand</label><input class="form-control" @bind="_lost.WinningBrand" /></div>
+            <div><label class="f">Winning price € (empty = unknown)</label><input type="number" class="form-control" @bind="_lost.WinningPrice" /></div>
+            @if (_lost.WinningPrice is { } wp && sent.FirstOrDefault() is { } ours)
+            {
+                <div class="small" style="align-self:end">Difference vs Safety: <b>@Labels.Money(ours.TotalSellingPrice - wp)</b> / <b>@(((ours.TotalSellingPrice - wp) / ours.TotalSellingPrice * 100).ToString("0.#"))%</b></div>
+            }
+            <div class="wide"><label class="f">Winning technical solution (if known)</label><input class="form-control" @bind="_lost.WinningTechnicalSolution" /></div>
+            <div class="wide"><label class="f">Winning payment terms (if known)</label><input class="form-control" @bind="_lost.WinningPaymentTerms" /></div>
+            <div>
+                <label class="f">Reason stated directly by client?<span class="req">*</span></label>
+                <div class="choice">
+                    <label class="@(_lost.ReasonStatedByClient == true ? "on" : "")"><input type="radio" name="rsc" @onchange="@(() => _lost.ReasonStatedByClient = true)" />Yes</label>
+                    <label class="@(_lost.ReasonStatedByClient == false ? "on" : "")"><input type="radio" name="rsc" @onchange="@(() => _lost.ReasonStatedByClient = false)" />No — my assessment</label>
+                </div>
+            </div>
+            <div>
+                <label class="f">Source of information<span class="req">*</span></label>
+                <select class="form-select" @bind="_lost.InformationSource">
+                    <option value="">—</option>
+                    @foreach (var s in Enum.GetValues<InformationSource>()) { <option value="@s">@s.Humanize()</option> }
+                </select>
+            </div>
+            @if (_lost.PrimaryReason == LossReason.ProjectPostponed)
+            {
+                <div><label class="f">Re-contact client on<span class="req">*</span></label><input type="date" class="form-control" @bind="_lost.RecontactDate" /></div>
+            }
+            <div class="wide"><label class="f">Sales Agent comments<span class="req">*</span></label><textarea class="form-control" rows="3" @bind="_lost.Comments"></textarea></div>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-danger" disabled="@Busy" @onclick="MarkLost">Close as lost</button>
+            <button class="btn btn-link" @onclick="@(() => _mode = null)">Cancel</button>
+        </div>
+    </div>
+}
+
+@* F — Won *@
+@if (_mode == "won")
+{
+    <div class="card-x action">
+        <h2>Client confirmed / won</h2>
+        <p class="small muted">The system will close Sales and open Legal (contract) and Engineering (site verification) with the full history attached.</p>
+        <div class="form-grid">
+            <div><label class="f">Final agreed value €<span class="req">*</span></label><input type="number" class="form-control" @bind="_won.FinalAgreedValue" /></div>
+            <div>
+                <label class="f">Final quotation revision<span class="req">*</span></label>
+                <select class="form-select" @bind="_won.FinalQuotationId">
+                    <option value="">—</option>
+                    @foreach (var q in sent) { <option value="@q.Id">@q.Number · @Labels.Money(q.TotalSellingPrice)</option> }
+                </select>
+            </div>
+            <div class="wide"><label class="f">Payment terms agreed<span class="req">*</span></label><input class="form-control" @bind="_won.PaymentTerms" /></div>
+            <div><label class="f">Expected contract date<span class="req">*</span></label><input type="date" class="form-control" @bind="_won.ExpectedContractDate" /></div>
+            <div><label class="f">Expected delivery<span class="req">*</span></label><input type="date" class="form-control" @bind="_won.ExpectedDelivery" /></div>
+            <div class="wide"><label class="f">Special conditions agreed</label><textarea class="form-control" rows="2" @bind="_won.SpecialConditions"></textarea></div>
+            <div>
+                <label class="f">Written confirmation attached?<span class="req">*</span></label>
+                <div class="choice">
+                    <label class="@(_won.WrittenConfirmationAttached == true ? "on" : "")"><input type="radio" name="wca" @onchange="@(() => _won.WrittenConfirmationAttached = true)" />Yes</label>
+                    <label class="@(_won.WrittenConfirmationAttached == false ? "on" : "")"><input type="radio" name="wca" @onchange="@(() => _won.WrittenConfirmationAttached = false)" />No</label>
+                </div>
+            </div>
+            @if (_won.WrittenConfirmationAttached == true)
+            {
+                <div><label class="f">Written confirmation<span class="req">*</span></label><InputFile class="form-control" OnChange="@(e => _won.WrittenConfirmation = e.File.ToUpload())" /></div>
+            }
+            <div><label class="f">Customer PO / tender award (if available)</label><InputFile class="form-control" OnChange="@(e => _won.PurchaseOrder = e.File.ToUpload())" /></div>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-success" disabled="@Busy" @onclick="MarkWon">COMMERCIAL WON</button>
+            <button class="btn btn-link" @onclick="@(() => _mode = null)">Cancel</button>
+        </div>
+    </div>
+}
+
+@if (recontact is not null && IsProjectSales)
+{
+    <div class="card-x action">
+        <div class="card-head"><h2>@recontact.Title</h2><span class="small muted">Due @Ui.D(recontact.DueDate)</span></div>
+        <div class="form-grid">
+            <div class="wide"><label class="f">What did the client say?<span class="req">*</span></label><textarea class="form-control" rows="2" @bind="_recontactNotes"></textarea></div>
+            <div><label class="f">Postpone again to</label><input type="date" class="form-control" @bind="_postponeTo" /></div>
+        </div>
+        <div class="btn-row">
+            <button class="btn btn-primary" disabled="@Busy" @onclick="@(() => Recontact(recontact.Id, true))">Reopen opportunity</button>
+            <button class="btn btn-outline-secondary" disabled="@Busy" @onclick="@(() => Recontact(recontact.Id, false))">@(_postponeTo is null ? "Close — no further follow-up" : "Postpone again")</button>
+        </div>
+    </div>
+}
+
+@if (P.WonRecord is { } w)
+{
+    <div class="card-x">
+        <div class="card-head"><h2>Commercial won</h2><Pill Text="COMMERCIAL WON" Tone="green" /></div>
+        <dl class="facts">
+            <dt>Final agreed value</dt><dd><b>@Labels.Money(w.FinalAgreedValue)</b></dd>
+            <dt>Final quotation</dt><dd class="mono">@w.FinalQuotation?.Number</dd>
+            <dt>Payment terms</dt><dd>@w.PaymentTerms</dd>
+            <dt>Expected contract</dt><dd>@Ui.D(w.ExpectedContractDate)</dd>
+            <dt>Expected delivery</dt><dd>@Ui.D(w.ExpectedDelivery)</dd>
+            <dt>Special conditions</dt><dd>@(w.SpecialConditions ?? "—")</dd>
+            <dt>Written confirmation</dt><dd>@(w.WrittenConfirmationAttached ? "Yes" : "No") <FileLink Id="w.ConfirmationDocumentId" Text="open" /></dd>
+            <dt>PO / award</dt><dd><FileLink Id="w.PurchaseOrderDocumentId" Text="open" /></dd>
+        </dl>
+    </div>
+}
+
+@if (P.LostRecord is { } l)
+{
+    <div class="card-x">
+        <div class="card-head"><h2>Lost opportunity</h2><Pill Text="CLOSED LOST" Tone="red" /></div>
+        <dl class="facts">
+            <dt>Primary reason</dt><dd><b>@l.PrimaryReason.Humanize()</b> <Pill Text="@(l.ReasonStatedByClient ? "Confirmed by client" : "Agent's assessment")" Tone="@(l.ReasonStatedByClient ? "green" : "amber")" /></dd>
+            <dt>Winning competitor</dt><dd>@l.WinningCompetitor.Humanize() @l.WinningBrand</dd>
+            <dt>Winning price</dt><dd>@(l.WinningPrice is null ? "Unknown" : Labels.Money(l.WinningPrice))
+                @if (l.DifferenceAmount is not null) { <span class="muted"> · difference vs Safety @Labels.Money(l.DifferenceAmount) / @l.DifferencePct?.ToString("0.#")%</span> }</dd>
+            <dt>Technical solution</dt><dd>@(l.WinningTechnicalSolution ?? "—")</dd>
+            <dt>Payment terms</dt><dd>@(l.WinningPaymentTerms ?? "—")</dd>
+            <dt>Source</dt><dd>@l.InformationSource.Humanize()</dd>
+            <dt>Comments</dt><dd class="pre">@l.Comments</dd>
+            @if (l.RecontactDate is not null) { <dt>Re-contact</dt><dd>@Ui.D(l.RecontactDate)</dd> }
+            <dt>Recorded</dt><dd>@l.RecordedBy?.Name · @Ui.DT(l.RecordedAt)</dd>
+        </dl>
+    </div>
+}
+
+@if (P.Counteroffers.Count > 0)
+{
+    <div class="card-x flush">
+        <h2>Counteroffers</h2>
+        <table class="t">
+            <thead><tr><th>Recorded</th><th class="num">Requested</th>@if (Ui.SeesCosts(Me)) { <th class="num">Implied margin</th> }<th>Approver</th><th>Status</th><th class="num">Approved price</th><th>Notes</th></tr></thead>
+            <tbody>
+                @foreach (var c in P.Counteroffers.OrderByDescending(c => c.RecordedAt))
+                {
+                    <tr>
+                        <td class="nowrap">@Ui.DT(c.RecordedAt)</td>
+                        <td class="num">@Labels.Money(c.RequestedPrice)</td>
+                        @if (Ui.SeesCosts(Me)) { <td class="num">@c.ImpliedMarginPct.ToString("0.##")%</td> }
+                        <td>@(c.RequiredApprover?.Humanize() ?? "None (standard)")</td>
+                        <td><Pill Text="@c.Status.Humanize()" Tone="@Ui.Tone(c.Status)" /></td>
+                        <td class="num">@Labels.Money(c.ApprovedPrice)</td>
+                        <td>@c.Notes</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@{
+    var history = P.Tasks.Where(t => t.Type is TaskType.FollowUpClient or TaskType.SendQuotationToClient or TaskType.RecontactClient && !t.IsOpen).ToList();
+}
+@if (history.Count > 0)
+{
+    <div class="card-x">
+        <h2>Follow-up history</h2>
+        <TaskRows Tasks="history" Today="Wf.Today" ShowProject="false" />
+    </div>
+}
+
+@code {
+    private string? _mode;
+    private string? _to, _message, _recontactNotes;
+    private DateOnly? _postponeTo;
+    private FollowUpInput _fu = new();
+    private LostInput _lost = new();
+    private WonInput _won = new();
+
+    private static readonly (FollowUpOutcome, string)[] Outcomes =
+    [
+        (FollowUpOutcome.NoResponse, "A · No response"),
+        (FollowUpOutcome.UnderEvaluation, "B · Under evaluation"),
+        (FollowUpOutcome.TechnicalChange, "C · Technical clarification / change"),
+        (FollowUpOutcome.Counteroffer, "D · Commercial counteroffer"),
+    ];
+
+    protected override void OnParametersSet()
+    {
+        _to ??= P.Customer?.Email;
+        _message ??= $"Dear {P.Customer?.ContactPerson},\n\nPlease find attached our quotation for {P.Name}, together with the technical specifications and drawings.\n\nKind regards,\n{Me.Name}\nSafety Elevators";
+        if (_won.FinalQuotationId is null && P.Quotations.FirstOrDefault(q => q.SentAt != null) is { } last)
+        {
+            _won.FinalQuotationId = last.Id;
+            _won.FinalAgreedValue = last.TotalSellingPrice;
+            _won.PaymentTerms = last.PaymentTerms;
+            _won.ExpectedContractDate = Wf.Today.AddDays(14);
+            _won.ExpectedDelivery = P.ExpectedInstallationDate;
+        }
+    }
+
+    private Task Send(Quotation q) => Run(() => Wf.SendQuotationToClientAsync(Me.Id, q.Id, _to ?? "", _message ?? ""),
+        "QUOTATION SENT — follow-up task created for 3 working days from today.");
+
+    private async Task RecordFollowUp(int taskId)
+    {
+        if (await Run(() => Wf.RecordFollowUpAsync(Me.Id, taskId, _fu), "Outcome recorded — the next step has been routed.")) _fu = new();
+    }
+
+    private async Task MarkLost()
+    {
+        if (await Run(() => Wf.MarkLostAsync(Me.Id, P.Id, _lost), "CLOSED LOST — loss data saved for reporting.")) _mode = null;
+    }
+
+    private async Task MarkWon()
+    {
+        if (await Run(() => Wf.MarkWonAsync(Me.Id, P.Id, _won), "COMMERCIAL WON — Legal and Engineering have their tasks with the full history.")) _mode = null;
+    }
+
+    private Task Recontact(int taskId, bool reopen) =>
+        Run(() => Wf.RecordRecontactAsync(Me.Id, taskId, reopen, reopen ? null : _postponeTo, _recontactNotes ?? ""), "Re-contact recorded.");
+}

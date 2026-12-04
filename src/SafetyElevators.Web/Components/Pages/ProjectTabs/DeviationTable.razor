@@ -1,0 +1,85 @@
+@inherits ProjectTabBase
+
+<div style="padding: 0 20px;"><Feedback Error="@Error" Errors="Errors" Success="@Success" /></div>
+<div class="table-wrap">
+    <table class="t">
+        <thead><tr><th>Elevator</th><th>Subject</th><th>Customer requirement</th><th>Hyundai proposed</th><th>Deviation</th><th>Customer</th>
+            @if (Items.Any(d => d.HasCommercialImpact)) { <th>Impact</th> }<th>Status</th></tr></thead>
+        <tbody>
+            @foreach (var d in Items)
+            {
+                var f = Form(d.Id);
+                <tr>
+                    <td>@(d.Elevator?.Number ?? "All")</td>
+                    <td><b>@d.Subject</b><div class="small muted">@d.CreatedBy?.Name · @Ui.D(d.CreatedAt)</div></td>
+                    <td>@d.CustomerRequirement</td>
+                    <td>@(string.IsNullOrWhiteSpace(d.HyundaiProposedSolution) ? "—" : d.HyundaiProposedSolution)</td>
+                    <td>@d.Difference</td>
+                    <td>
+                        @if (d.CustomerDecision != CustomerDecision.NotRequired)
+                        {
+                            <Pill Text="@d.CustomerDecision.Humanize()" Tone="@(d.CustomerDecision == CustomerDecision.Approved ? "green" : d.CustomerDecision == CustomerDecision.Pending ? "amber" : "red")" />
+                            @if (d.CustomerDecisionNotes is not null) { <div class="small muted">@d.CustomerDecisionNotes</div> }
+                        }
+                        else { <span class="muted">n/a</span> }
+                    </td>
+                    @if (Items.Any(x => x.HasCommercialImpact))
+                    {
+                        <td>@if (d.HasCommercialImpact)
+                            {
+                                <div class="small">@string.Join(", ", new[] { d.ImpactsPrice ? "price" : null, d.ImpactsDeadline ? "deadline" : null, d.ImpactsConfiguration ? "configuration" : null }.OfType<string>())</div>
+                                <Pill Text="@d.ImpactApproval.Humanize()" Tone="@Ui.Tone(d.ImpactApproval)" />
+                            }</td>
+                    }
+                    <td><Pill Text="@d.Status.Humanize()" Tone="@Ui.Tone(d.Status)" />
+                        @if (d.Resolution is not null) { <div class="small muted">@d.Resolution</div> }</td>
+                </tr>
+                @if (d.CustomerDecision == CustomerDecision.Pending && IsProjectSales)
+                {
+                    <tr><td colspan="8" style="background:#fffaf0">
+                        <b>Customer Technical Approval Required</b> — communicate with the customer and record the answer:
+                        <div class="d-flex gap-2 mt-2 flex-wrap">
+                            <input class="form-control" style="max-width:420px" placeholder="What did the customer say?" @bind="f.Text" />
+                            <button class="btn btn-sm btn-success" @onclick="@(() => Decide(d, CustomerDecision.Approved))">Approved</button>
+                            <button class="btn btn-sm btn-outline-danger" @onclick="@(() => Decide(d, CustomerDecision.Rejected))">Rejected</button>
+                            <button class="btn btn-sm btn-outline-primary" @onclick="@(() => Decide(d, CustomerDecision.AlternativeRequested))">Alternative requested</button>
+                        </div>
+                    </td></tr>
+                }
+                @if (d.Status == DeviationStatus.Open && d.Stage == DeviationStage.TechnicalVerification && d.NeedsQuotationSpecialist && Is(Role.QuotationSpecialist))
+                {
+                    <tr><td colspan="8" style="background:#f6f9ff">
+                        <b>Resolve with Hyundai</b> — record the factory's solution / drawing revision and return it to the Engineer:
+                        <div class="d-flex gap-2 mt-2 flex-wrap">
+                            <input class="form-control" style="max-width:520px" placeholder="Hyundai solution" @bind="f.Text" />
+                            <button class="btn btn-sm btn-primary" @onclick="@(() => Propose(d))">Return to Engineer</button>
+                        </div>
+                    </td></tr>
+                }
+                @if (d.Status != DeviationStatus.Resolved && d.CustomerDecision != CustomerDecision.Pending &&
+                     ((d.Stage == DeviationStage.Quotation && Is(Role.QuotationSpecialist)) || (d.Stage == DeviationStage.TechnicalVerification && Is(Role.Engineer))))
+                {
+                    <tr><td colspan="8">
+                        <div class="d-flex gap-2 flex-wrap align-items-center">
+                            <input class="form-control" style="max-width:520px" placeholder="Resolution" @bind="f.Resolution" />
+                            <button class="btn btn-sm btn-outline-success" @onclick="@(() => Resolve(d))">Mark resolved</button>
+                        </div>
+                    </td></tr>
+                }
+            }
+        </tbody>
+    </table>
+    @if (Items.Count == 0) { <div class="empty px-3">No deviations recorded.</div> }
+</div>
+
+@code {
+    [Parameter] public IReadOnlyList<Deviation> Items { get; set; } = [];
+    private readonly Dictionary<int, RowForm> _forms = [];
+    private sealed class RowForm { public string? Text { get; set; } public string? Resolution { get; set; } }
+    private RowForm Form(int id) => _forms.TryGetValue(id, out var f) ? f : _forms[id] = new RowForm();
+
+    private Task Decide(Deviation d, CustomerDecision c) =>
+        Run(() => Wf.RecordCustomerDecisionAsync(Me.Id, d.Id, c, Form(d.Id).Text ?? ""), "Customer decision recorded — returned to the specialist.");
+    private Task Propose(Deviation d) => Run(() => Wf.ProposeDeviationSolutionAsync(Me.Id, d.Id, Form(d.Id).Text ?? ""), "Returned to the Engineer.");
+    private Task Resolve(Deviation d) => Run(() => Wf.ResolveDeviationAsync(Me.Id, d.Id, Form(d.Id).Resolution ?? ""), "Deviation resolved.");
+}

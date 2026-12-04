@@ -1,0 +1,221 @@
+@page "/reports"
+@inject ReportService ReportSvc
+@inject WorkflowService Wf
+
+<PageTitle>Reports · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <div>
+        <div class="eyebrow">Management reporting</div>
+        <h1>Reports</h1>
+        <div class="sub">Why we lose, who we lose to, where the pipeline stands and how much cash is tied up in Hyundai orders.</div>
+    </div>
+</div>
+
+<div class="filters">
+    <div><label class="f">Lost from</label><input type="date" class="form-control" value="@_from?.ToString("yyyy-MM-dd")" @onchange="@(e => SetFrom(e.Value))" /></div>
+    <div><label class="f">Lost to</label><input type="date" class="form-control" value="@_to?.ToString("yyyy-MM-dd")" @onchange="@(e => SetTo(e.Value))" /></div>
+    <div>
+        <label class="f">Sales agent</label>
+        <select class="form-select" @onchange="@(e => SetAgent(e.Value))">
+            <option value="">All agents</option>
+            @foreach (var a in _agents)
+            {
+                <option value="@a.Id" selected="@(a.Id == _agentId)">@a.Name</option>
+            }
+        </select>
+    </div>
+    @if (_from is not null || _to is not null || _agentId is not null)
+    {
+        <button class="btn btn-link" @onclick="Clear">Clear filters</button>
+    }
+</div>
+
+@if (_loss is null)
+{
+    <div class="muted">Loading…</div>
+    return;
+}
+
+<h2 class="section">Loss analysis</h2>
+<div class="grid g4" style="margin-bottom:16px">
+    <div class="kpi"><div class="l">Projects lost</div><div class="v">@_loss.TotalLost</div></div>
+    <div class="kpi"><div class="l">Reason confirmed by client</div><div class="v">@_loss.Confirmed</div></div>
+    <div class="kpi"><div class="l">Reason assumed by agent</div><div class="v">@(_loss.TotalLost - _loss.Confirmed)</div></div>
+    <div class="kpi"><div class="l">Avg. price gap to winner</div><div class="v">@(_loss.AvgPriceDiffPct is { } d ? $"{d:+0.0;-0.0;0}%" : "—")</div>
+        <div class="small muted">Our price vs. the winning price, where known</div></div>
+</div>
+
+@if (_loss.TotalLost == 0)
+{
+    <div class="card-x empty">No lost projects match these filters.</div>
+}
+else
+{
+    <div class="viz-legend">
+        <span><i class="sw s1"></i>Confirmed by client</span>
+        <span><i class="sw s2"></i>Assumed by agent</span>
+        <span class="muted small">Confirmed and assumed reasons are always reported separately.</span>
+    </div>
+    <div class="grid g3">
+        <LossBars Title="By primary reason" Rows="_loss.ByReason" />
+        <LossBars Title="By winning competitor" Rows="_loss.ByCompetitor" />
+        <LossBars Title="By information source" Rows="_loss.BySource" />
+    </div>
+
+    <div class="card-x flush">
+        <h2>Lost projects</h2>
+        <div class="table-wrap">
+            <table class="t">
+                <thead><tr><th>Project</th><th>Agent</th><th>Reason</th><th>Competitor</th><th>Basis</th><th>Source</th>
+                    <th class="num">Our price</th><th class="num">Winning price</th><th class="num">Diff.</th><th>Recorded</th></tr></thead>
+                <tbody>
+                    @foreach (var r in _loss.Rows)
+                    {
+                        <tr class="clickable" @onclick="@(() => Nav.NavigateTo($"/projects/{r.ProjectId}?tab=client"))">
+                            <td><span class="mono small">@r.Code</span><div><b>@r.Project</b></div></td>
+                            <td>@r.Agent</td>
+                            <td>@r.Reason.Humanize()</td>
+                            <td>@r.Competitor.Humanize()</td>
+                            <td><Pill Text="@(r.Confirmed ? "Confirmed" : "Assumed")" Tone="@(r.Confirmed ? "blue" : "")" /></td>
+                            <td>@r.Source.Humanize()</td>
+                            <td class="num">@Labels.Money(r.OurPrice)</td>
+                            <td class="num">@Labels.Money(r.WinningPrice)</td>
+                            <td class="num">@(r.DiffPct is { } p ? $"{p:+0.0;-0.0;0}%" : "—")</td>
+                            <td class="nowrap">@r.RecordedAt.ToString("dd MMM yyyy")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+<div class="grid g2">
+    <div class="card-x">
+        <h2>Pipeline by status</h2>
+        <p class="small muted">Projects in each status. Quoted value is the latest sent or released quotation.</p>
+        @{ var maxCount = Math.Max(1, _pipeline.Max(r => r.Count)); }
+        <div class="hbars">
+            @foreach (var r in _pipeline.Where(r => r.Count > 0))
+            {
+                <div class="hb-row" tabindex="0">
+                    <div class="hb-label">@r.Status.Humanize()</div>
+                    <div class="hb-track">
+                        <span class="hb-seg s1 end" style="width:@(Pct(r.Count, maxCount) * 0.85)%"></span>
+                        <span class="hb-val">@r.Count</span>
+                    </div>
+                    <div class="hb-tip">@r.Status.Humanize(): @r.Count project(s) · @Labels.Money(r.QuotedValue) quoted</div>
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="card-x flush">
+        <h2>Sales agents</h2>
+        <table class="t">
+            <thead><tr><th>Agent</th><th class="num">Open</th><th class="num">Won</th><th class="num">Lost</th><th class="num">Win rate</th><th class="num">Won value</th><th class="num">Avg. loss gap</th></tr></thead>
+            <tbody>
+                @foreach (var a in _agentRows)
+                {
+                    var decided = a.Won + a.Lost;
+                    <tr>
+                        <td><b>@a.Agent</b></td>
+                        <td class="num">@a.Open</td>
+                        <td class="num">@a.Won</td>
+                        <td class="num">@a.Lost</td>
+                        <td class="num">@(decided == 0 ? "—" : $"{100.0 * a.Won / decided:0}%")</td>
+                        <td class="num">@Labels.Money(a.WonValue)</td>
+                        <td class="num">@(a.AvgLossPriceDiffPct is { } gap ? $"{gap:+0.0;-0.0;0}%" : "—")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="card-x flush">
+    <h2>Cash exposure — signed contracts</h2>
+    <p class="small muted" style="padding: 0 20px">Net cash position = collected from the client − paid to Hyundai. Negative means Safety Elevators is financing the project.</p>
+    @if (_exposure.Count == 0)
+    {
+        <div class="empty px-3">No signed contracts yet.</div>
+    }
+    else
+    {
+        var maxAbs = Math.Max(1m, _exposure.Max(e => Math.Abs(e.Ledger.NetCashPosition)));
+        <div class="table-wrap">
+            <table class="t">
+                <thead><tr><th>Project</th><th>Client</th><th class="num">Contract (gross)</th><th class="num">Collected</th><th class="num">Receivable</th>
+                    <th class="num">Paid to Hyundai</th><th class="num">Hyundai outstanding</th><th class="num">Net position</th><th style="width:180px"></th><th>Stage</th></tr></thead>
+                <tbody>
+                    @foreach (var e in _exposure)
+                    {
+                        var net = e.Ledger.NetCashPosition;
+                        var w = Pct(Math.Abs(net), maxAbs) / 2;
+                        <tr class="clickable" @onclick="@(() => Nav.NavigateTo($"/projects/{e.ProjectId}?tab=finance"))">
+                            <td><span class="mono small">@e.Code</span><div><b>@e.Project</b></div></td>
+                            <td>@e.Client</td>
+                            <td class="num">@Labels.Money(e.Ledger.ContractValueGross)</td>
+                            <td class="num">@Labels.Money(e.Ledger.Collected)</td>
+                            <td class="num">@Labels.Money(e.Ledger.Receivable)</td>
+                            <td class="num">@Labels.Money(e.Ledger.HyundaiPaid)</td>
+                            <td class="num">@Labels.Money(e.Ledger.HyundaiOutstanding)</td>
+                            <td class="num"><b>@Labels.Money(net)</b></td>
+                            <td>
+                                <div class="div-bar" title="Net position @Labels.Money(net)">
+                                    <span class="mid"></span>
+                                    @if (net < 0) { <span class="neg" style="right:50%; width:@w%"></span> }
+                                    else if (net > 0) { <span class="pos" style="left:50%; width:@w%"></span> }
+                                </div>
+                            </td>
+                            <td class="small"><Pill Text="@e.Finance.Humanize()" Tone="@Ui.Tone(e.Finance)" /><div class="muted mt-1">@e.Production.Humanize()</div></td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="3">Total</td>
+                        <td class="num">@Labels.Money(_exposure.Sum(e => e.Ledger.Collected))</td>
+                        <td class="num">@Labels.Money(_exposure.Sum(e => e.Ledger.Receivable))</td>
+                        <td class="num">@Labels.Money(_exposure.Sum(e => e.Ledger.HyundaiPaid))</td>
+                        <td class="num">@Labels.Money(_exposure.Sum(e => e.Ledger.HyundaiOutstanding))</td>
+                        <td class="num">@Labels.Money(_exposure.Sum(e => e.Ledger.NetCashPosition))</td>
+                        <td colspan="2"></td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    [Inject] private NavigationManager Nav { get; set; } = default!;
+
+    private LossReport? _loss;
+    private List<PipelineRow> _pipeline = [];
+    private List<AgentRow> _agentRows = [];
+    private List<ExposureRow> _exposure = [];
+    private List<AppUser> _agents = [];
+    private DateOnly? _from, _to;
+    private int? _agentId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _agents = (await Wf.GetUsersAsync()).Where(u => u.Role == Role.SalesAgent).OrderBy(u => u.Name).ToList();
+        _pipeline = await ReportSvc.PipelineAsync();
+        _agentRows = await ReportSvc.AgentsAsync();
+        _exposure = await ReportSvc.CashExposureAsync();
+        await LoadLosses();
+    }
+
+    private async Task LoadLosses() => _loss = await ReportSvc.LossesAsync(_from, _to, _agentId);
+
+    private Task SetFrom(object? v) { _from = DateOnly.TryParse(v?.ToString(), out var d) ? d : null; return LoadLosses(); }
+    private Task SetTo(object? v) { _to = DateOnly.TryParse(v?.ToString(), out var d) ? d : null; return LoadLosses(); }
+    private Task SetAgent(object? v) { _agentId = int.TryParse(v?.ToString(), out var id) ? id : null; return LoadLosses(); }
+    private Task Clear() { _from = _to = null; _agentId = null; return LoadLosses(); }
+
+    private static double Pct(decimal v, decimal max) => max == 0 ? 0 : Math.Round((double)(v / max) * 100, 2);
+    private static double Pct(int v, int max) => max == 0 ? 0 : Math.Round(100.0 * v / max, 2);
+}

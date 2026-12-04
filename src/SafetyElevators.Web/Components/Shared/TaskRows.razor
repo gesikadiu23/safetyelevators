@@ -1,0 +1,29 @@
+@if (Tasks.Count == 0)
+{
+    <div class="empty">@Empty</div>
+}
+@foreach (var t in Tasks)
+{
+    var over = t.IsOverdue(Today);
+    <div class="task-row">
+        <div class="due @(over ? "over" : "")">@(t.DueDate is null ? "No date" : Ui.D(t.DueDate))@(over ? " · overdue" : "")</div>
+        <div class="body">
+            <a href="@Ui.TaskLink(t)"><b>@t.Title</b></a>
+            <span class="small muted">
+                @if (ShowProject && t.Project is not null)
+                {
+                    <span>@t.Project.Code · @t.Project.Name · @t.Project.Customer?.CompanyName · </span>
+                }
+                @(t.AssignedUser?.Name ?? t.AssignedRole.Humanize() + " team")
+                @if (!t.IsOpen) { <span> · @t.Status.Humanize() @Ui.D(t.CompletedAt)@(t.Outcome is null ? "" : $": {t.Outcome}")</span> }
+            </span>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<WorkTask> Tasks { get; set; } = [];
+    [Parameter] public DateOnly Today { get; set; }
+    [Parameter] public bool ShowProject { get; set; } = true;
+    [Parameter] public string Empty { get; set; } = "Nothing here.";
+}
