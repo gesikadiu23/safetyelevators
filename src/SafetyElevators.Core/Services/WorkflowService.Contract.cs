@@ -18,7 +18,7 @@ public partial class WorkflowService
     public async Task UploadContractDraftAsync(int actorId, int projectId, FileUpload file, string? notes)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.Legal);
+        var actor = await ActorAsync(db, actorId, Role.LegalSpecialist);
         var p = await ProjectAsync(db, projectId);
         Require(p.ContractStatus is ContractStatus.Drafting or ContractStatus.SentToClient or ContractStatus.ClientComments,
             "Drafts can be uploaded while the contract is being drafted or negotiated.");
@@ -34,7 +34,7 @@ public partial class WorkflowService
     public async Task SendContractVersionAsync(int actorId, int versionId, string recipient, string message)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.Legal);
+        var actor = await ActorAsync(db, actorId, Role.LegalSpecialist);
         var v = await db.ContractVersions.Include(x => x.Document).FirstOrDefaultAsync(x => x.Id == versionId) ?? throw new WorkflowException("Version not found.");
         var c = await db.Contracts.FindAsync(v.ContractId);
         var p = await ProjectAsync(db, c!.ProjectId);
@@ -53,27 +53,37 @@ public partial class WorkflowService
         await CompleteTasksAsync(db, p, actor, $"{v.Label} sent to client", null,
             TaskType.PrepareContractDraft, TaskType.ContinueContractNegotiation, TaskType.FollowUpContractReview);
         SetContract(db, p, ContractStatus.SentToClient, actor, $"{v.Label} sent to {recipient}");
-        await OpenTaskAsync(db, p, TaskType.FollowUpContractReview, Role.Legal, WorkingDays.Add(Today, settings.ContractReviewFollowUpWorkingDays),
+        await OpenTaskAsync(db, p, TaskType.FollowUpContractReview, Role.LegalSpecialist, WorkingDays.Add(Today, settings.ContractReviewFollowUpWorkingDays),
             "Await / Follow-up Contract Review (5.3)", $"{v.Label} is with the client. Follow up — it must not stay with the customer without action.", v.Id);
         await db.SaveChangesAsync();
     }
 
-    /// <summary>5.3 — client contract comments: A acceptable (Legal decides) / B unacceptable (Legal rejects) / C material (CEO decides).</summary>
+    /// <summary>
+    /// Spec v2 ch 5.6 — client contract comments: A standard legal change (Legal accepts or rejects) / B material change (the CEO decides).
+    /// Changes to the value, payment terms or deadlines go through the commercial terms change, which versions the locked terms.
+    /// </summary>
     public async Task RecordContractCommentAsync(int actorId, int projectId, ContractCommentInput input)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.Legal);
+        var actor = await ActorAsync(db, actorId, Role.LegalSpecialist);
         var p = await ProjectAsync(db, projectId);
         Require(p.ContractStatus is ContractStatus.SentToClient or ContractStatus.ClientComments, "Client comments are recorded after a draft was sent.");
         var c = await ContractAsync(db, p.Id);
 
         var errors = new List<string>();
-        if (input.Category is null) errors.Add("Category (A / B / C)");
+        if (input.Category is null) errors.Add("Category (A standard / B material)");
         if (string.IsNullOrWhiteSpace(input.Clause)) errors.Add("Clause");
         if (string.IsNullOrWhiteSpace(input.ClientRequest)) errors.Add("Client request");
-        if (input.Category == ContractCommentCategory.Unacceptable && string.IsNullOrWhiteSpace(input.LegalResponse)) errors.Add("Reason for rejecting the request");
+        if (input.Category == ContractCommentCategory.Standard)
+        {
+            if (input.Accept is null) errors.Add("Legal decision (accept / reject)");
+            if (input.Accept == false && string.IsNullOrWhiteSpace(input.LegalResponse)) errors.Add("Reason for rejecting the request");
+        }
         if (input.Category == ContractCommentCategory.Material)
         {
+            if (input.Area is null) errors.Add("What the change affects");
+            else if (input.Area is ContractChangeArea.ContractValue or ContractChangeArea.PaymentTerms or ContractChangeArea.DeliveryDeadlines)
+                errors.Add("Value, payment terms and deadlines are approved commercial terms: use “Request commercial terms change” instead");
             if (string.IsNullOrWhiteSpace(input.StandardPosition)) errors.Add("Standard Safety position");
             if (string.IsNullOrWhiteSpace(input.LegalRecommendation)) errors.Add("Legal recommendation");
             if (string.IsNullOrWhiteSpace(input.Risk)) errors.Add("Risk / comment");
@@ -82,45 +92,42 @@ public partial class WorkflowService
 
         var comment = new ContractComment
         {
-            ContractId = c.Id, Category = input.Category!.Value, Clause = input.Clause.Trim(), ClientRequest = input.ClientRequest.Trim(),
+            ContractId = c.Id, Category = input.Category!.Value, Area = input.Category == ContractCommentCategory.Material ? input.Area : null,
+            Clause = input.Clause.Trim(), ClientRequest = input.ClientRequest.Trim(),
             StandardPosition = input.StandardPosition, LegalRecommendation = input.LegalRecommendation, Risk = input.Risk,
             LegalResponse = input.LegalResponse, RecordedById = actor.Id, RecordedAt = Now,
-            Status = input.Category switch
-            {
-                ContractCommentCategory.Acceptable => ContractCommentStatus.Accepted,
-                ContractCommentCategory.Unacceptable => ContractCommentStatus.Rejected,
-                _ => ContractCommentStatus.PendingCeo
-            }
+            Status = input.Category == ContractCommentCategory.Material ? ContractCommentStatus.PendingCeo
+                : input.Accept == true ? ContractCommentStatus.Accepted : ContractCommentStatus.Rejected
         };
         c.Comments.Add(comment);
         await CompleteTasksAsync(db, p, actor, "Client returned comments", null, TaskType.FollowUpContractReview);
         SetContract(db, p, ContractStatus.ClientComments, actor);
         await db.SaveChangesAsync();
 
-        switch (comment.Category)
+        switch (comment.Status)
         {
-            case ContractCommentCategory.Acceptable:
-                Log(db, p, actor, "Client change accepted by Legal (A)", $"{comment.Clause}: {comment.ClientRequest}");
+            case ContractCommentStatus.Accepted:
+                Log(db, p, actor, "Standard change accepted by Legal (A)", $"{comment.Clause}: {comment.ClientRequest}");
                 break;
-            case ContractCommentCategory.Unacceptable:
-                Log(db, p, actor, "REJECT CLIENT REQUEST (B)", $"{comment.Clause}: {comment.ClientRequest}. Reason: {comment.LegalResponse}");
+            case ContractCommentStatus.Rejected:
+                Log(db, p, actor, "Standard change rejected by Legal (A)", $"{comment.Clause}: {comment.ClientRequest}. Reason: {comment.LegalResponse}");
                 db.Messages.Add(new OutboundMessage
                 {
                     ProjectId = p.Id, To = p.Customer!.Email, Subject = $"Contract — response on {comment.Clause}", Body = comment.LegalResponse!,
                     SentById = actor.Id, SentAt = Now
                 });
                 break;
-            case ContractCommentCategory.Material:
+            case ContractCommentStatus.PendingCeo:
                 var value = c.CurrentTerms!.ContractValue;
-                await CreateApprovalAsync(db, p, actor, ApprovalType.ContractClause, Role.Ceo, $"Contract request — {comment.Clause}",
-                    $"Project: {p.Name}\nContract: {Labels.Money(value)}\nClient Request: {comment.ClientRequest}\nStandard Safety Position: {comment.StandardPosition}\n" +
+                await CreateApprovalAsync(db, p, actor, ApprovalType.ContractClause, Role.Ceo, $"Material contract change — {comment.Clause}",
+                    $"Project: {p.Name}\nContract: {Labels.Money(value)}\nAffects: {comment.Area!.Value.Humanize()}\nClient Request: {comment.ClientRequest}\nStandard Safety Position: {comment.StandardPosition}\n" +
                     $"Legal Recommendation: {comment.LegalRecommendation}\nRisk/Comment: {comment.Risk}",
                     comment.Id, requestedValue: value, standardPosition: comment.StandardPosition, recommendation: comment.LegalRecommendation, risk: comment.Risk);
                 break;
         }
         if (comment.Category != ContractCommentCategory.Material &&
             !await db.Tasks.AnyAsync(t => t.ProjectId == p.Id && t.Status == WorkTaskStatus.Open && t.Type == TaskType.ContinueContractNegotiation))
-            await OpenTaskAsync(db, p, TaskType.ContinueContractNegotiation, Role.Legal, WorkingDays.Add(Today, 2),
+            await OpenTaskAsync(db, p, TaskType.ContinueContractNegotiation, Role.LegalSpecialist, WorkingDays.Add(Today, 2),
                 "Prepare next contract version and send to client", $"Client comments recorded on {comment.Clause}.");
         await db.SaveChangesAsync();
     }
@@ -129,7 +136,7 @@ public partial class WorkflowService
     public async Task RequestCommercialTermsChangeAsync(int actorId, int projectId, TermsChangeInput input)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.Legal, Role.SalesAgent, Role.CommercialManager);
+        var actor = await ActorAsync(db, actorId, Role.LegalSpecialist, Role.SalesAgent, Role.SalesManager);
         var p = await ProjectAsync(db, projectId);
         Require(p.ContractStatus is not (ContractStatus.NotStarted or ContractStatus.Signed), "Commercial terms can only be changed before signature.");
         var c = await ContractAsync(db, p.Id);
@@ -165,9 +172,11 @@ public partial class WorkflowService
     public async Task MarkContractAgreedAsync(int actorId, int projectId, FileUpload finalContract, string? notes)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.Legal);
+        var actor = await ActorAsync(db, actorId, Role.LegalSpecialist);
         var p = await ProjectAsync(db, projectId);
         Require(p.ContractStatus is ContractStatus.SentToClient or ContractStatus.ClientComments, "A draft must have been sent to and agreed by the client.");
+        Require(p.TechnicalStatus == TechnicalStatus.TechnicallyVerified,
+            "The contract can only be finalized on the verified technical configuration — waiting for the Technical Manager's final technical verification.");
         var c = await ContractAsync(db, p.Id);
         Require(c.Comments.All(x => x.Status != ContractCommentStatus.PendingCeo), "A client request is still waiting for the CEO's decision.");
         Require(!await db.Approvals.AnyAsync(a => a.ProjectId == p.Id && a.Type == ApprovalType.CommercialTermsChange && a.Status == ApprovalStatus.Pending),
@@ -180,7 +189,7 @@ public partial class WorkflowService
         SetContract(db, p, ContractStatus.AwaitingSignature, actor, "Signature process started");
         await CompleteTasksAsync(db, p, actor, "Contract agreed", null,
             TaskType.PrepareContractDraft, TaskType.ContinueContractNegotiation, TaskType.FollowUpContractReview);
-        await OpenTaskAsync(db, p, TaskType.ObtainContractSignatures, Role.Legal, WorkingDays.Add(Today, 5),
+        await OpenTaskAsync(db, p, TaskType.ObtainContractSignatures, Role.LegalSpecialist, WorkingDays.Add(Today, 5),
             "Obtain signatures and register signed contract", $"Final Contract V{no:00}");
         await db.SaveChangesAsync();
     }
@@ -209,9 +218,11 @@ public partial class WorkflowService
     public async Task MarkContractSignedAsync(int actorId, int projectId, SignContractInput input)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.Legal);
+        var actor = await ActorAsync(db, actorId, Role.LegalSpecialist);
         var p = await ProjectAsync(db, projectId);
         Require(p.ContractStatus == ContractStatus.AwaitingSignature, "The contract is not awaiting signature.");
+        Require(p.TechnicalStatus == TechnicalStatus.TechnicallyVerified,
+            "The contract can only be finalized on the verified technical configuration — waiting for the Technical Manager's final technical verification.");
         ThrowIfAny(ValidateSignature(input), "The signed contract cannot be registered yet.");
         var c = await ContractAsync(db, p.Id);
         var terms = c.CurrentTerms!;
@@ -233,7 +244,7 @@ public partial class WorkflowService
         await CompleteTasksAsync(db, p, actor, "Contract signed", null,
             TaskType.ObtainContractSignatures, TaskType.ContinueContractNegotiation, TaskType.FollowUpContractReview, TaskType.PrepareContractDraft);
 
-        // Client Payment Schedule — each instalment raises its own invoice task when its trigger occurs.
+        // Client Payment Schedule — each instalment becomes due (with a collection task) when its trigger occurs.
         var seq = 1;
         // The last instalment absorbs rounding so net, VAT and gross add up exactly to the contract.
         decimal allocatedNet = 0, allocatedVat = 0;
@@ -252,8 +263,9 @@ public partial class WorkflowService
             });
         }
         db.Instalments.AddRange(instalments);
-        SetFinance(db, p, FinanceStatus.AwaitingInvoice, actor, "Contract signed — client payment schedule created");
+        SetFinance(db, p, FinanceStatus.AwaitingClientAdvance, actor, "Contract signed — client payment schedule created");
         await TriggerInstalmentsAsync(db, p, actor, instalments, InstalmentTrigger.ContractSigning);
+        await TryOpenHyundaiAdvanceAsync(db, p, actor);
         await db.SaveChangesAsync();
     }
 }

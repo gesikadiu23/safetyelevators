@@ -16,7 +16,7 @@
         <h1>@_c.CompanyName</h1>
         <div class="sub">Responsible agent: @_c.ResponsibleAgent?.Name · registered @Ui.D(_c.CreatedAt)</div>
     </div>
-    @if (Me.Role is Role.SalesAgent or Role.CommercialManager or Role.Ceo)
+    @if (Access.Can(Me, Permission.ManageCustomers) && (Access.Can(Me, Permission.ViewAllProjects) || _c.ResponsibleAgentId == Me.Id))
     {
         <div class="btn-row" style="margin:0">
             <a class="btn btn-outline-secondary" href="customers/@Id/edit">Edit</a>
@@ -62,5 +62,5 @@
     [CascadingParameter] public AppUser Me { get; set; } = default!;
     private Customer? _c;
 
-    protected override async Task OnParametersSetAsync() => _c = await Customers.GetAsync(Id);
+    protected override async Task OnParametersSetAsync() => _c = await Customers.GetAsync(Id, Me);
 }

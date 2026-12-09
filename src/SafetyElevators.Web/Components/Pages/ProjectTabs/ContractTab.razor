@@ -11,7 +11,7 @@
 @{
     var c = P.Contract;
     var terms = c.CurrentTerms!;
-    var isLegal = Is(Role.Legal);
+    var isLegal = Is(Role.LegalSpecialist);
     var negotiating = P.ContractStatus is ContractStatus.Drafting or ContractStatus.SentToClient or ContractStatus.ClientComments;
     var pendingTerms = P.Approvals.FirstOrDefault(a => a.Type == ApprovalType.CommercialTermsChange && a.Status == ApprovalStatus.Pending);
 }
@@ -142,19 +142,33 @@
     {
         <div style="padding: 0 20px 16px;">
             <div class="choice mb-2">
-                <label class="@(_comment.Category == ContractCommentCategory.Acceptable ? "on" : "")"><input type="radio" name="cc" @onchange="@(() => _comment.Category = ContractCommentCategory.Acceptable)" />A · Acceptable / standard — Legal approves</label>
-                <label class="@(_comment.Category == ContractCommentCategory.Unacceptable ? "on" : "")"><input type="radio" name="cc" @onchange="@(() => _comment.Category = ContractCommentCategory.Unacceptable)" />B · Unacceptable — reject</label>
-                <label class="@(_comment.Category == ContractCommentCategory.Material ? "on" : "")"><input type="radio" name="cc" @onchange="@(() => _comment.Category = ContractCommentCategory.Material)" />C · Material / exceptional — CEO decides</label>
+                <label class="@(_comment.Category == ContractCommentCategory.Standard ? "on" : "")"><input type="radio" name="cc" @onchange="@(() => _comment.Category = ContractCommentCategory.Standard)" />A · Standard legal change — Legal decides</label>
+                <label class="@(_comment.Category == ContractCommentCategory.Material ? "on" : "")"><input type="radio" name="cc" @onchange="@(() => _comment.Category = ContractCommentCategory.Material)" />B · Material contract change — CEO decides</label>
             </div>
+            <p class="small muted">Material: anything affecting value, payment terms, deadlines, warranty or maintenance obligations, liability, penalties,
+                performance guarantees, insurance or termination. Value, payment terms and deadlines use <i>Request commercial terms change</i>.</p>
             <div class="form-grid">
                 <div><label class="f">Clause<span class="req">*</span></label><input class="form-control" @bind="_comment.Clause" /></div>
                 <div class="wide" style="grid-column: span 2"><label class="f">Client request<span class="req">*</span></label><input class="form-control" @bind="_comment.ClientRequest" /></div>
-                @if (_comment.Category == ContractCommentCategory.Unacceptable)
+                @if (_comment.Category == ContractCommentCategory.Standard)
                 {
-                    <div class="wide"><label class="f">Reason / reply to the customer<span class="req">*</span></label><textarea class="form-control" rows="2" @bind="_comment.LegalResponse"></textarea></div>
+                    <div>
+                        <label class="f">Legal decision<span class="req">*</span></label>
+                        <div class="choice">
+                            <label class="@(_comment.Accept == true ? "on" : "")"><input type="radio" name="ca" @onchange="@(() => _comment.Accept = true)" />Accept</label>
+                            <label class="@(_comment.Accept == false ? "on" : "")"><input type="radio" name="ca" @onchange="@(() => _comment.Accept = false)" />Reject</label>
+                        </div>
+                    </div>
+                    <div class="wide"><label class="f">@(_comment.Accept == false ? "Reason / reply to the customer" : "Legal note")@if (_comment.Accept == false) { <span class="req">*</span> }</label>
+                        <textarea class="form-control" rows="2" @bind="_comment.LegalResponse"></textarea></div>
                 }
                 @if (_comment.Category == ContractCommentCategory.Material)
                 {
+                    <div><label class="f">Affects<span class="req">*</span></label>
+                        <select class="form-select" @bind="_comment.Area">
+                            <option value="">—</option>
+                            @foreach (var a in Enum.GetValues<ContractChangeArea>()) { <option value="@a">@a.Humanize()</option> }
+                        </select></div>
                     <div class="wide"><label class="f">Standard Safety position<span class="req">*</span></label><input class="form-control" @bind="_comment.StandardPosition" /></div>
                     <div><label class="f">Legal recommendation<span class="req">*</span></label>
                         <select class="form-select" @bind="_comment.LegalRecommendation">
@@ -162,13 +176,9 @@
                         </select></div>
                     <div class="wide" style="grid-column: span 2"><label class="f">Risk / comment<span class="req">*</span></label><input class="form-control" @bind="_comment.Risk" /></div>
                 }
-                @if (_comment.Category == ContractCommentCategory.Acceptable)
-                {
-                    <div class="wide"><label class="f">Legal note</label><input class="form-control" @bind="_comment.LegalResponse" /></div>
-                }
             </div>
             <div class="btn-row">
-                <button class="btn btn-primary" disabled="@Busy" @onclick="RecordComment">@(_comment.Category == ContractCommentCategory.Material ? "REQUEST CEO APPROVAL" : _comment.Category == ContractCommentCategory.Unacceptable ? "REJECT CLIENT REQUEST" : "Save")</button>
+                <button class="btn btn-primary" disabled="@Busy" @onclick="RecordComment">@(_comment.Category == ContractCommentCategory.Material ? "REQUEST CEO APPROVAL" : _comment.Accept == false ? "REJECT CLIENT REQUEST" : "Save")</button>
                 <button class="btn btn-link" @onclick="@(() => _comment = null)">Cancel</button>
             </div>
         </div>
@@ -179,7 +189,7 @@
             @foreach (var cm in c.Comments.OrderByDescending(x => x.RecordedAt))
             {
                 <tr>
-                    <td><b>@(cm.Category switch { ContractCommentCategory.Acceptable => "A", ContractCommentCategory.Unacceptable => "B", _ => "C" })</b></td>
+                    <td><b>@(cm.Category == ContractCommentCategory.Standard ? "A" : "B")</b>@if (cm.Area is { } area) { <div class="small muted">@area.Humanize()</div> }</td>
                     <td>@cm.Clause</td>
                     <td>@cm.ClientRequest</td>
                     <td class="small">@cm.LegalResponse @if (cm.StandardPosition is not null) { <div>Standard: @cm.StandardPosition · Rec.: @cm.LegalRecommendation · Risk: @cm.Risk</div> }</td>
@@ -198,6 +208,11 @@
     <div class="card-x action">
         <h2>5.4 · CONTRACT AGREED</h2>
         <p class="small muted">Both parties agree → upload the final contract and start the signature process (status AWAITING SIGNATURE).</p>
+        @if (P.TechnicalStatus != TechnicalStatus.TechnicallyVerified)
+        {
+            <div class="alert-x warn">The contract can be negotiated in parallel, but it can only be finalized on the verified technical configuration.
+                Waiting for the Technical Manager's final technical verification (now: <b>@P.TechnicalStatus.Humanize()</b>).</div>
+        }
         <div class="form-grid">
             <div><label class="f">Final contract file<span class="req">*</span></label><InputFile class="form-control" OnChange="@(e => _final = e.File.ToUpload())" /></div>
         </div>
@@ -221,6 +236,8 @@
             <div><label class="f">Contractual deadlines</label><input class="form-control" disabled value="@($"Delivery {Ui.D(terms.DeliveryDeadline)} · installation {Ui.D(terms.InstallationDeadline)}")" /></div>
         </div>
         <h3 class="mt-3">Client payment schedule<span class="req" style="color:var(--bad)">*</span></h3>
+        <p class="small muted">Each instalment falls due on its trigger + payment term. Delivery and installation triggers are reached when
+            <b>all</b> elevators of the project are delivered / installed.</p>
         <table class="t">
             <thead><tr><th>Instalment</th><th class="num">%</th><th>Triggered by</th><th class="num">Payment term (days)</th><th class="num">Net amount</th><th></th></tr></thead>
             <tbody>

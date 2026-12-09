@@ -4,6 +4,12 @@
 
 <PageTitle>Reports · Safety Elevators</PageTitle>
 
+@if (_denied)
+{
+    <div class="empty">Reports are available to users the CEO has given report access.</div>
+    return;
+}
+
 <div class="page-head">
     <div>
         <div class="eyebrow">Management reporting</div>
@@ -134,6 +140,8 @@ else
     </div>
 </div>
 
+@if (Access.Can(Me, Permission.ViewFinancials))
+{
 <div class="card-x flush">
     <h2>Cash exposure — signed contracts</h2>
     <p class="small muted" style="padding: 0 20px">Net cash position = collected from the client − paid to Hyundai. Negative means Safety Elevators is financing the project.</p>
@@ -188,6 +196,7 @@ else
         </div>
     }
 </div>
+}
 
 @code {
     [Inject] private NavigationManager Nav { get; set; } = default!;
@@ -199,13 +208,16 @@ else
     private List<AppUser> _agents = [];
     private DateOnly? _from, _to;
     private int? _agentId;
+    private bool _denied;
+    [CascadingParameter] public AppUser Me { get; set; } = default!;
 
     protected override async Task OnInitializedAsync()
     {
-        _agents = (await Wf.GetUsersAsync()).Where(u => u.Role == Role.SalesAgent).OrderBy(u => u.Name).ToList();
+        if (!Access.Can(Me, Permission.ViewReports)) { _denied = true; return; }
+        _agents = await Wf.GetUsersWithRoleAsync(Role.SalesAgent);
         _pipeline = await ReportSvc.PipelineAsync();
         _agentRows = await ReportSvc.AgentsAsync();
-        _exposure = await ReportSvc.CashExposureAsync();
+        _exposure = Access.Can(Me, Permission.ViewFinancials) ? await ReportSvc.CashExposureAsync() : [];
         await LoadLosses();
     }
 

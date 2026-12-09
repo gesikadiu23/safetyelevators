@@ -68,6 +68,7 @@ public class ContractComment
     public int Id { get; set; }
     public int ContractId { get; set; }
     public ContractCommentCategory Category { get; set; }
+    public ContractChangeArea? Area { get; set; }
     public string Clause { get; set; } = "";
     public string ClientRequest { get; set; } = "";
     public string? StandardPosition { get; set; }
@@ -90,13 +91,15 @@ public class ClientInstalment
     public string Name { get; set; } = "";
     public decimal Percent { get; set; }
     public InstalmentTrigger Trigger { get; set; }
-    /// <summary>Payment term in days after the invoice date.</summary>
+    /// <summary>Payment term in days after the trigger (spec v2: the due date does not depend on an invoice).</summary>
     public int PaymentTermDays { get; set; } = 10;
     public decimal NetAmount { get; set; }
     public decimal VatAmount { get; set; }
     public decimal GrossAmount => NetAmount + VatAmount;
     public InstalmentState State { get; set; }
     public DateOnly? TriggeredOn { get; set; }
+    /// <summary>Trigger date + payment term (or the date on the invoice, if Finance records one with another due date).</summary>
+    public DateOnly? DueDate { get; set; }
 
     public Invoice? Invoice { get; set; }
     public List<ClientPayment> Payments { get; set; } = [];
@@ -104,7 +107,7 @@ public class ClientInstalment
     public int OverdueAlertLevel { get; set; }
 
     public decimal PaidAmount => Payments.Sum(p => p.Amount);
-    public decimal Outstanding => Math.Max(0, (Invoice?.Amount ?? GrossAmount) - PaidAmount);
+    public decimal Outstanding => Math.Max(0, GrossAmount - PaidAmount);
     public bool IsAdvance => Trigger == InstalmentTrigger.ContractSigning;
 }
 
@@ -141,7 +144,8 @@ public class SupplierPayment
     public DateOnly PaidOn { get; set; }
     public decimal Amount { get; set; }
     public string SwiftReference { get; set; } = "";
-    public int DocumentId { get; set; }
+    /// <summary>SWIFT / bank confirmation (optional).</summary>
+    public int? DocumentId { get; set; }
     public int RecordedById { get; set; }
     public DateTime RecordedAt { get; set; }
 }

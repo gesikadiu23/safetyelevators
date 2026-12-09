@@ -5,7 +5,7 @@ using SafetyElevators.Core.Domain;
 
 namespace SafetyElevators.Core.Services;
 
-/// <summary>Approval levels: the system only brings exceptions to the Commercial Manager / CEO. APPROVE | REJECT | MODIFY.</summary>
+/// <summary>CEO decisions (spec v2): APPROVE | MODIFY | REJECT — for prices, REJECT means RETURN FOR COST REVISION.</summary>
 public partial class WorkflowService
 {
     private async Task<ApprovalRequest> CreateApprovalAsync(AppDbContext db, Project p, AppUser actor, ApprovalType type, Role approver,
@@ -21,26 +21,34 @@ public partial class WorkflowService
         db.Approvals.Add(a);
         await db.SaveChangesAsync();
         await OpenTaskAsync(db, p, TaskType.ApprovalDecision, approver, WorkingDays.Add(Today, settings.ApprovalWorkingDays),
-            $"{approver.Humanize()} approval: {title}", summary, a.Id);
-        Log(db, p, actor, $"{approver.Humanize()} approval requested", title);
+            $"{RoleCatalog.Name(approver)} approval: {title}", summary, a.Id);
+        Log(db, p, actor, $"{RoleCatalog.Name(approver)} approval requested", title);
         return a;
     }
 
     public async Task DecideAsync(int actorId, int approvalId, ApprovalDecision decision, string? comment, decimal? modifiedValue = null)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.CommercialManager, Role.Ceo);
+        var actor = await ActorAsync(db, actorId);
         var a = await db.Approvals.FindAsync(approvalId) ?? throw new WorkflowException("Approval not found.");
         Require(CanDecide(actor, a), a.Status != ApprovalStatus.Pending ? "This approval has already been decided." : $"This decision belongs to the {a.RequiredRole.Humanize()}.");
         var p = await ProjectAsync(db, a.ProjectId);
 
         if (decision == ApprovalDecision.Modify)
         {
-            var needsValue = a.Type is ApprovalType.QuotationMargin or ApprovalType.Counteroffer;
-            Require(!needsValue || modifiedValue is not null, a.Type == ApprovalType.QuotationMargin ? "Enter the margin % you approve." : "Enter the price you approve.");
+            var needsValue = a.Type is ApprovalType.QuotationPrice or ApprovalType.Counteroffer or ApprovalType.SupplierPayment;
+            Require(!needsValue || modifiedValue is > 0, a.Type switch
+            {
+                ApprovalType.QuotationPrice => "Enter the margin % you approve.",
+                ApprovalType.SupplierPayment => "Enter the amount you approve.",
+                _ => "Enter the price you approve."
+            });
+            Require(a.Type != ApprovalType.SupplierPayment || modifiedValue <= a.RequestedValue,
+                "The approved amount cannot be higher than the amount requested by Finance.");
             Require(needsValue || !string.IsNullOrWhiteSpace(comment) || modifiedValue is not null, "Describe the modification.");
         }
-        if (decision == ApprovalDecision.Reject) Require(!string.IsNullOrWhiteSpace(comment), "Give a reason for the rejection.");
+        if (decision == ApprovalDecision.Reject)
+            Require(!string.IsNullOrWhiteSpace(comment), a.Type == ApprovalType.QuotationPrice ? "Say what must be revised in the costs." : "Give a reason for the rejection.");
 
         a.Status = decision switch
         {
@@ -54,17 +62,29 @@ public partial class WorkflowService
         a.ModifiedValue = modifiedValue;
         await CompleteTasksAsync(db, p, actor, a.Status.Humanize(), a.Id, TaskType.ApprovalDecision);
         Log(db, p, actor, $"{a.Title}: {decision.ToString().ToUpperInvariant()}",
-            string.Join(" ", new[] { modifiedValue is null ? null : $"Modified value: {modifiedValue:N2}.", comment }.OfType<string>()));
+            string.Join(" ", new[] { modifiedValue is null ? null : $"Modified value: {modifiedValue:N2}.", comment }.OfType<string>()),
+            confidential: a.Type == ApprovalType.QuotationPrice && modifiedValue is not null);
 
         switch (a.Type)
         {
-            case ApprovalType.QuotationMargin: await ApplyMarginDecisionAsync(db, p, a, actor, decision, modifiedValue); break;
+            case ApprovalType.QuotationPrice: await ApplyMarginDecisionAsync(db, p, a, actor, decision, modifiedValue); break;
             case ApprovalType.Counteroffer: await ApplyCounterofferDecisionAsync(db, p, a, actor, decision, modifiedValue); break;
             case ApprovalType.ContractClause: await ApplyClauseDecisionAsync(db, p, a, actor, decision, comment); break;
             case ApprovalType.CommercialTermsChange: await ApplyTermsDecisionAsync(db, p, a, actor, decision, modifiedValue); break;
             case ApprovalType.DeviationImpact: await ApplyDeviationDecisionAsync(db, p, a, decision, comment); break;
+            case ApprovalType.SupplierPayment: ApplySupplierPaymentDecision(db, p, a, decision); break;
         }
         await db.SaveChangesAsync();
+    }
+
+    private void ApplySupplierPaymentDecision(AppDbContext db, Project p, ApprovalRequest a, ApprovalDecision decision)
+    {
+        var amount = a.ModifiedValue ?? a.RequestedValue;
+        if (decision == ApprovalDecision.Reject)
+            Notify(db, p, null, Role.FinanceSpecialist, "Supplier payment rejected by the CEO", $"{p.Code} · {a.Title}: {a.DecisionComment}", alert: true);
+        else
+            Notify(db, p, null, Role.FinanceSpecialist, "Supplier payment approved — record the payment",
+                $"{p.Code} · {a.Title}: approved {Labels.Money2(amount)}. {a.DecisionComment}");
     }
 
     private async Task ApplyMarginDecisionAsync(AppDbContext db, Project p, ApprovalRequest a, AppUser actor, ApprovalDecision decision, decimal? modifiedMargin)
@@ -73,8 +93,9 @@ public partial class WorkflowService
         if (q.Status != QuotationStatus.PendingApproval) return;
         if (decision == ApprovalDecision.Reject)
         {
-            q.Status = QuotationStatus.Rejected;
-            Notify(db, p, null, Role.QuotationSpecialist, $"Price rejected — {q.Number}", $"{a.DecisionComment}. Adjust the price builder and generate a new revision.");
+            q.Status = QuotationStatus.ReturnedForCostRevision;
+            Notify(db, p, null, Role.QuotationSpecialist, $"Returned for cost revision — {q.Number}",
+                $"{a.DecisionComment}. Revise the costs in the Price Builder and submit again.");
             return;
         }
         if (decision == ApprovalDecision.Modify)
@@ -99,7 +120,6 @@ public partial class WorkflowService
         q.Status = QuotationStatus.Approved;
         q.ApprovedById = actor.Id;
         q.ApprovedAt = Now;
-        p.ApprovedMinMarginPct = q.MarginPct;
         Notify(db, p, null, Role.QuotationSpecialist, $"Price approved — {q.Number}",
             $"Margin {q.MarginPct:0.##}%, selling {Labels.Money(q.TotalSellingPrice)}. You can now release the quotation to Sales.");
     }
@@ -120,11 +140,11 @@ public partial class WorkflowService
         co.Status = decision == ApprovalDecision.Modify ? ApprovalStatus.Modified : ApprovalStatus.Approved;
         co.ApprovedPrice = price;
         p.RevisionTargetPrice = price;
-        p.ApprovedMinMarginPct = PriceCalculator.MarginPct(co.Quotation!.TotalCost, price);
+        p.ApprovedCostBasis = co.Quotation!.TotalCost;
         await OpenTaskAsync(db, p, TaskType.ReviseQuotation, Role.QuotationSpecialist, WorkingDays.Add(Today, 2),
             "Revise quotation — approved counteroffer",
-            $"{actor.Name} {(decision == ApprovalDecision.Modify ? "modified" : "approved")} the counteroffer: target price {Labels.Money(price)} " +
-            $"(margin {p.ApprovedMinMarginPct:0.##}%). Prepare the next revision.", co.Id);
+            $"{actor.Name} {(decision == ApprovalDecision.Modify ? "modified" : "approved")} the counteroffer: price {Labels.Money(price)}. " +
+            "Generate the next revision — the system applies this price; changing costs needs a new CEO approval.", co.Id);
     }
 
     private async Task ApplyClauseDecisionAsync(AppDbContext db, Project p, ApprovalRequest a, AppUser actor, ApprovalDecision decision, string? comment)
@@ -137,7 +157,7 @@ public partial class WorkflowService
             _ => ContractCommentStatus.CeoModified
         };
         c.CeoDecisionComment = comment;
-        await OpenTaskAsync(db, p, TaskType.ContinueContractNegotiation, Role.Legal, WorkingDays.Add(Today, 2),
+        await OpenTaskAsync(db, p, TaskType.ContinueContractNegotiation, Role.LegalSpecialist, WorkingDays.Add(Today, 2),
             "Continue contract negotiation — CEO decision received",
             $"{c.Clause}: CEO decision {c.Status.Humanize()}. {comment}", c.Id);
     }
@@ -147,7 +167,7 @@ public partial class WorkflowService
         var contract = await db.Contracts.Include(c => c.TermsVersions).FirstAsync(c => c.ProjectId == p.Id);
         if (decision == ApprovalDecision.Reject)
         {
-            await OpenTaskAsync(db, p, TaskType.ContinueContractNegotiation, Role.Legal, WorkingDays.Add(Today, 2),
+            await OpenTaskAsync(db, p, TaskType.ContinueContractNegotiation, Role.LegalSpecialist, WorkingDays.Add(Today, 2),
                 "Continue contract — commercial terms change rejected",
                 $"Proceed with the existing commercial terms (version {contract.CurrentTerms!.Version}). {a.DecisionComment}");
             return;
@@ -165,7 +185,7 @@ public partial class WorkflowService
         contract.TermsVersions.Add(v);
         Log(db, p, actor, $"Commercial terms version {v.Version} created",
             $"Value {Labels.Money(v.ContractValue)}; payment: {v.PaymentTerms}; delivery {v.DeliveryDeadline:dd MMM yyyy}");
-        await OpenTaskAsync(db, p, TaskType.ContinueContractNegotiation, Role.Legal, WorkingDays.Add(Today, 2),
+        await OpenTaskAsync(db, p, TaskType.ContinueContractNegotiation, Role.LegalSpecialist, WorkingDays.Add(Today, 2),
             "Continue contract — new commercial terms approved",
             $"Use commercial terms version {v.Version}: {Labels.Money(v.ContractValue)}, {v.PaymentTerms}, delivery {v.DeliveryDeadline:dd MMM yyyy}.");
     }
@@ -179,6 +199,6 @@ public partial class WorkflowService
             ApprovalDecision.Reject => ApprovalStatus.Rejected,
             _ => ApprovalStatus.Modified
         };
-        Notify(db, p, null, Role.Engineer, $"Deviation impact {dev.ImpactApproval.Humanize()}", $"{p.Code} · {dev.Subject}. {comment}");
+        Notify(db, p, null, Role.TechnicalManager, $"Deviation impact {dev.ImpactApproval.Humanize()}", $"{p.Code} · {dev.Subject}. {comment}");
     }
 }

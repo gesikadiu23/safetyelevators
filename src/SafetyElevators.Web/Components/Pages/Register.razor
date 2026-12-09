@@ -1,0 +1,101 @@
+@page "/register"
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@layout EmptyLayout
+@inject AccountService Accounts
+@inject AccessGate Gate
+@inject NavigationManager Nav
+
+@* Spec 0.4.1: every employee registers an individual account with e-mail and a secure sign-in method.
+   After registration the status is PENDING CEO APPROVAL and the user has no access to operational information. *@
+
+<PageTitle>Request an account · Safety Elevators</PageTitle>
+
+<div style="max-width: 520px; margin: 48px auto; padding: 0 16px;">
+    <div class="eyebrow">Safety Elevators</div>
+    <h1 style="font-size: 1.6rem; margin: 6px 0 6px;">Request an account</h1>
+    <p class="muted">Your account stays inactive until the CEO approves it and assigns your roles, projects and permissions.</p>
+
+    @if (_error is not null)
+    {
+        <div class="alert-x err">
+            @_error
+            @if (_errors.Count > 0) { <ul>@foreach (var e in _errors) { <li>@e</li> }</ul> }
+        </div>
+    }
+
+    <EditForm Model="Input" method="post" OnSubmit="Submit" FormName="register" class="card-x">
+        @if (_needCode)
+        {
+            <label class="f" for="code">Access code<span class="req">*</span></label>
+            <InputText id="code" type="password" class="form-control" @bind-Value="Input.AccessCode" autocomplete="off" />
+        }
+        <label class="f" for="name">Full name<span class="req">*</span></label>
+        <InputText id="name" class="form-control" @bind-Value="Input.Name" autocomplete="name" />
+        <label class="f mt-2" for="email">E-mail<span class="req">*</span></label>
+        <InputText id="email" type="email" class="form-control" @bind-Value="Input.Email" autocomplete="email" />
+        <label class="f mt-2" for="phone">Telephone<span class="req">*</span></label>
+        <InputText id="phone" type="tel" class="form-control" @bind-Value="Input.Phone" autocomplete="tel" />
+        <label class="f mt-2" for="pw">Password<span class="req">*</span></label>
+        <InputText id="pw" type="password" class="form-control" @bind-Value="Input.Password" autocomplete="new-password" />
+        <div class="small muted mt-1">At least @AccountService.MinPasswordLength characters, with letters and at least one digit or symbol.</div>
+        <label class="f mt-2" for="pw2">Repeat password<span class="req">*</span></label>
+        <InputText id="pw2" type="password" class="form-control" @bind-Value="Input.Confirm" autocomplete="new-password" />
+        <div class="btn-row">
+            <button type="submit" class="btn btn-primary">Submit registration</button>
+            <a class="btn btn-link" href="login">Back to sign in</a>
+        </div>
+    </EditForm>
+</div>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromForm] private RegisterForm Input { get; set; } = new();
+
+    private bool _needCode;
+    private string? _error;
+    private IReadOnlyList<string> _errors = [];
+
+    protected override void OnInitialized() => _needCode = !Gate.HasPassed(HttpContext);
+
+    private async Task Submit()
+    {
+        if (_needCode)
+        {
+            if (!Gate.CodeMatches(Input.AccessCode))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1));
+                _error = "That access code is not correct.";
+                return;
+            }
+            Gate.Grant(HttpContext);
+            _needCode = false;
+        }
+        if (Input.Password != Input.Confirm)
+        {
+            _error = "The two passwords are different.";
+            return;
+        }
+        try
+        {
+            await Accounts.RegisterAsync(new RegistrationInput(Input.Name ?? "", Input.Email ?? "", Input.Phone ?? "", Input.Password ?? ""));
+        }
+        catch (WorkflowException ex)
+        {
+            _error = ex.Message;
+            _errors = ex.Errors;
+            return;
+        }
+        Nav.NavigateTo("/login?registered=1");
+    }
+
+    public sealed class RegisterForm
+    {
+        public string? AccessCode { get; set; }
+        public string? Name { get; set; }
+        public string? Email { get; set; }
+        public string? Phone { get; set; }
+        public string? Password { get; set; }
+        public string? Confirm { get; set; }
+    }
+}

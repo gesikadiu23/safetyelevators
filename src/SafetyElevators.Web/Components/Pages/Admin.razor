@@ -1,0 +1,423 @@
+@page "/admin"
+@inherits ActionBase
+@inject AccountService Accounts
+@inject NavigationManager Nav
+
+@*
+    Spec 0.8 CEO ADMINISTRATION PANEL: user management (new registrations, active / deactivated users, roles, permissions),
+    responsibility management (roles, default responsibles, task transfers), access management (permissions per role and
+    per user) and operational monitoring (unassigned and overdue tasks, history of critical changes).
+*@
+
+<PageTitle>Administration · Safety Elevators</PageTitle>
+
+@if (!Can(Permission.ManageUsers))
+{
+    <div class="empty">The administration panel is reserved for the CEO.</div>
+    return;
+}
+
+<div class="page-head">
+    <div>
+        <div class="eyebrow">CEO</div>
+        <h1>Administration</h1>
+        <div class="sub">Registration → CEO approval → role assignment → access activation. Default access is denied.</div>
+    </div>
+</div>
+
+<div class="tabs">
+    <a class="@(_tab == "registrations" ? "on" : "")" href="admin?tab=registrations">New registrations @if (_pending.Count > 0) { <span class="count hot">@_pending.Count</span> }</a>
+    <a class="@(_tab == "users" ? "on" : "")" href="admin?tab=users">Users</a>
+    <a class="@(_tab == "roles" ? "on" : "")" href="admin?tab=roles">Roles &amp; responsibles</a>
+    <a class="@(_tab == "tasks" ? "on" : "")" href="admin?tab=tasks">Task monitoring @if (_unassigned.Count > 0) { <span class="count hot">@_unassigned.Count</span> }</a>
+    <a class="@(_tab == "audit" ? "on" : "")" href="admin?tab=audit">Audit log</a>
+</div>
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@switch (_tab)
+{
+    case "users":
+        <div class="grid" style="grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: start;">
+            <div class="card-x flush">
+                <div style="padding: 12px 16px; display:flex; gap: 8px;">
+                    @foreach (var s in new[] { UserStatus.Active, UserStatus.Deactivated, UserStatus.Rejected })
+                    {
+                        <button class="btn btn-sm @(_status == s ? "btn-primary" : "btn-outline-secondary")" @onclick="@(() => SetStatus(s))">@s.Humanize() (@_users.Count(u => u.Status == s))</button>
+                    }
+                </div>
+                <div class="table-wrap">
+                    <table class="t">
+                        <thead><tr><th>Name</th><th>Roles</th><th>Last sign-in</th></tr></thead>
+                        <tbody>
+                            @foreach (var u in _users.Where(u => u.Status == _status))
+                            {
+                                <tr class="clickable @(_sel?.Id == u.Id ? "sel" : "")" @onclick="@(() => Select(u))">
+                                    <td><b>@u.Name</b><div class="small muted">@u.Email</div></td>
+                                    <td class="small">@u.RoleNames</td>
+                                    <td class="small muted">@Ui.D(u.LastSignInAt)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div>@Editor()</div>
+        </div>
+        break;
+
+    case "roles":
+        <div class="card-x flush">
+            <p class="small muted" style="padding: 12px 16px 0">New tasks go to the project's responsible person for the role, else to the
+                <b>default responsible</b>, else to the only holder. If several people hold a role and none is the default, new tasks are
+                <b>UNASSIGNED</b> until you assign them.</p>
+            <div class="table-wrap">
+                <table class="t">
+                    <thead><tr><th>#</th><th>Department</th><th>Role</th><th>Held by</th><th>New tasks go to</th><th>Default permissions</th></tr></thead>
+                    <tbody>
+                        @foreach (var c in _coverage)
+                        {
+                            <tr>
+                                <td class="muted">@c.Role.Number</td>
+                                <td class="small">@RoleCatalog.DepartmentName(c.Role.Department)</td>
+                                <td><b>@c.Role.Name</b><div class="small muted">@c.Role.MainFunction</div></td>
+                                <td class="small">@(c.Holders.Count == 0 ? "—" : string.Join(", ", c.Holders.Select(h => h.Name)))</td>
+                                <td class="small">
+                                    @if (c.DefaultAssignee is { } d) { <span>@d.Name</span> }
+                                    else if (c.Holders.Count == 0) { <span class="text-danger">Nobody — tasks UNASSIGNED</span> }
+                                    else { <span class="text-warning">No default — tasks UNASSIGNED</span> }
+                                </td>
+                                <td class="small muted">@(c.Role.Defaults.Length == 0 ? "Own tasks and projects only" : string.Join(", ", c.Role.Defaults.Select(PermissionInfo.Label)))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        break;
+
+    case "tasks":
+        <div class="card-x flush">
+            <div class="card-head" style="padding: 16px 16px 0;"><h2>Tasks without a responsible person</h2></div>
+            @if (_unassigned.Count == 0)
+            {
+                <div class="empty">Every open task has a responsible person.</div>
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="t">
+                        <thead><tr><th>Task</th><th>Project</th><th>Role</th><th>Due</th><th style="width: 300px">Assign to</th></tr></thead>
+                        <tbody>
+                            @foreach (var t in _unassigned)
+                            {
+                                <tr>
+                                    <td><a href="@Ui.TaskLink(t)">@t.Title</a></td>
+                                    <td class="small"><a href="projects/@t.ProjectId?tab=team">@t.Project?.Code</a> · @t.Project?.Name</td>
+                                    <td class="small">@t.AssignedRole.Humanize()</td>
+                                    <td class="small">@Ui.D(t.DueDate)</td>
+                                    <td>
+                                        @{ var holders = _users.Where(u => u.IsActive && u.HasRole(t.AssignedRole)).ToList(); }
+                                        @if (holders.Count == 0)
+                                        {
+                                            <span class="small text-danger">Nobody holds this role — assign the role to a user first.</span>
+                                        }
+                                        else
+                                        {
+                                            <div style="display:flex; gap:6px;">
+                                                <select class="form-select form-select-sm" @bind="_assign[t.Id]">
+                                                    <option value="0">— person —</option>
+                                                    @foreach (var u in holders) { <option value="@u.Id">@u.Name</option> }
+                                                </select>
+                                                <button class="btn btn-sm btn-primary" disabled="@(Busy || _assign.GetValueOrDefault(t.Id) == 0)" @onclick="@(() => Assign(t))">Assign</button>
+                                            </div>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+        <div class="card-x">
+            <h2>Overdue tasks</h2>
+            <TaskRows Tasks="_overdue" Today="Wf.Today" Empty="No overdue tasks." />
+        </div>
+        break;
+
+    case "audit":
+        <div class="card-x flush">
+            <div class="table-wrap">
+                <table class="t">
+                    <thead><tr><th>When</th><th>By</th><th>Action</th><th>User</th><th>Details</th></tr></thead>
+                    <tbody>
+                        @foreach (var a in _audit)
+                        {
+                            <tr>
+                                <td class="small muted" style="white-space:nowrap">@Ui.DT(a.At)</td>
+                                <td class="small">@(a.Actor?.Name ?? "System")</td>
+                                <td><b>@a.Action</b></td>
+                                <td class="small">@a.SubjectUser?.Name</td>
+                                <td class="small">@a.Details</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        break;
+
+    default:
+        <div class="grid" style="grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); align-items: start;">
+            <div class="card-x flush">
+                @if (_pending.Count == 0)
+                {
+                    <div class="empty">No registrations are waiting for approval.</div>
+                }
+                else
+                {
+                    <div class="table-wrap">
+                        <table class="t">
+                            <thead><tr><th>Name</th><th>Telephone</th><th>Registered</th></tr></thead>
+                            <tbody>
+                                @foreach (var u in _pending)
+                                {
+                                    <tr class="clickable @(_sel?.Id == u.Id ? "sel" : "")" @onclick="@(() => Select(u))">
+                                        <td><b>@u.Name</b><div class="small muted">@u.Email</div></td>
+                                        <td class="small">@u.Phone</td>
+                                        <td class="small muted">@Ui.DT(u.RegisteredAt)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+            <div>@Editor()</div>
+        </div>
+        break;
+}
+
+@code {
+    [SupplyParameterFromQuery(Name = "tab")] public string? Tab { get; set; }
+
+    private string _tab = "registrations";
+    private UserStatus _status = UserStatus.Active;
+    private List<AppUser> _users = [];
+    private List<AppUser> _pending = [];
+    private List<RoleCoverage> _coverage = [];
+    private List<WorkTask> _unassigned = [];
+    private List<WorkTask> _overdue = [];
+    private List<AuditEntry> _audit = [];
+    private readonly Dictionary<int, int> _assign = [];
+
+    // editor state
+    private AppUser? _sel;
+    private readonly Dictionary<Role, (bool Held, bool Default)> _roles = [];
+    private readonly Dictionary<Permission, int> _perm = [];   // 0 = role default, 1 = grant, -1 = revoke
+    private List<ProjectMember> _memberships = [];
+    private List<AuditEntry> _history = [];
+    private string? _reason, _password;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _tab = Tab ?? "registrations";
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!Can(Permission.ManageUsers)) return;
+        _users = await Accounts.ListUsersAsync();
+        _pending = _users.Where(u => u.Status == UserStatus.PendingApproval).OrderBy(u => u.RegisteredAt).ToList();
+        _coverage = await Accounts.CoverageAsync();
+        _unassigned = await Wf.GetUnassignedTasksAsync();
+        foreach (var t in _unassigned) _assign.TryAdd(t.Id, 0);
+        if (_tab == "tasks") _overdue = await Wf.GetOverdueTasksAsync();
+        if (_tab == "audit") _audit = await Accounts.AuditAsync();
+        if (_sel is not null)
+        {
+            var fresh = _users.FirstOrDefault(u => u.Id == _sel.Id);
+            if (fresh is null || (_tab == "registrations" && fresh.Status != UserStatus.PendingApproval)) _sel = null;
+            else await Select(fresh);
+        }
+    }
+
+    private async Task SetStatus(UserStatus s)
+    {
+        _status = s;
+        _sel = null;
+        await Task.CompletedTask;
+    }
+
+    private async Task Select(AppUser u)
+    {
+        _sel = u;
+        _roles.Clear();
+        foreach (var r in RoleCatalog.Roles)
+        {
+            var held = u.Roles.FirstOrDefault(x => x.Role == r.Role);
+            _roles[r.Role] = (held is not null, held?.IsDefaultAssignee ?? false);
+        }
+        _perm.Clear();
+        foreach (var p in Enum.GetValues<Permission>())
+        {
+            var o = u.PermissionOverrides.FirstOrDefault(x => x.Permission == p);
+            _perm[p] = o is null ? 0 : o.IsGranted ? 1 : -1;
+        }
+        _memberships = u.Status == UserStatus.PendingApproval ? [] : await Accounts.MembershipsAsync(u.Id);
+        _history = await Accounts.AuditAsync(30, u.Id);
+        _reason = _password = null;
+        ClearMessages();
+    }
+
+    private AccessInput BuildAccess() => new(
+        _roles.Where(r => r.Value.Held).Select(r => new RoleAssignment(r.Key, r.Value.Default)).ToList(),
+        _perm.Where(p => p.Value != 0).Select(p => new UserPermission { Permission = p.Key, IsGranted = p.Value > 0 }).ToList());
+
+    /// <summary>Effective permissions of the user being edited, as the current form would leave them.</summary>
+    private HashSet<Permission> Preview()
+    {
+        var a = BuildAccess();
+        var probe = new AppUser
+        {
+            Status = UserStatus.Active,
+            Roles = a.Roles.Select(r => new UserRole { Role = r.Role }).ToList(),
+            PermissionOverrides = a.Overrides!.ToList()
+        };
+        return Access.PermissionsOf(probe);
+    }
+
+    private Task Approve() => Run(async () => { await Accounts.ApproveAsync(Me.Id, _sel!.Id, BuildAccess()); await LoadAsync(); },
+        $"{_sel!.Name} is approved — the account is active.");
+    private Task Reject() => Run(async () => { await Accounts.RejectAsync(Me.Id, _sel!.Id, _reason); _sel = null; await LoadAsync(); }, "Registration rejected.");
+    private Task SaveAccess() => Run(async () => { await Accounts.UpdateAccessAsync(Me.Id, _sel!.Id, BuildAccess()); await LoadAsync(); }, "Roles and permissions saved.");
+    private Task Deactivate() => Run(async () => { await Accounts.DeactivateAsync(Me.Id, _sel!.Id, _reason); await LoadAsync(); },
+        "User deactivated — access removed, open tasks transferred, history kept.");
+    private Task Reactivate() => Run(async () => { await Accounts.ReactivateAsync(Me.Id, _sel!.Id); await LoadAsync(); }, "User reactivated.");
+    private Task SetPassword() => Run(async () => { await Accounts.SetPasswordAsync(Me.Id, _sel!.Id, _password ?? ""); _password = null; await LoadAsync(); },
+        "Password set — give it to the user personally; their open sessions were signed out.");
+    private Task Assign(WorkTask t) => Run(async () => { await Wf.TransferTaskAsync(Me.Id, t.Id, _assign[t.Id], "Assigned by the CEO"); await LoadAsync(); }, "Task assigned.");
+
+    private RenderFragment Editor() => __builder =>
+    {
+        if (_sel is null)
+        {
+            <div class="card-x"><div class="empty">Select a user to review roles and access.</div></div>
+            return;
+        }
+        var u = _sel;
+        var pending = u.Status == UserStatus.PendingApproval;
+        var preview = Preview();
+        <div class="card-x">
+            <div class="card-head">
+                <div>
+                    <h2 style="margin:0">@u.Name</h2>
+                    <div class="small muted">@u.Email · @u.Phone · registered @Ui.D(u.RegisteredAt)</div>
+                </div>
+                <Pill Text="@u.Status.Humanize()" Tone="@(u.Status switch { UserStatus.Active => "green", UserStatus.PendingApproval => "amber", _ => "red" })" />
+            </div>
+
+            @if (u.Status is UserStatus.PendingApproval or UserStatus.Active)
+            {
+                <h3 class="h6 mt-3">Roles</h3>
+                <p class="small muted">A user may hold several roles. “Default” = receives new tasks of the role when a project has no responsible for it.</p>
+                <div class="role-grid">
+                    @foreach (var group in RoleCatalog.Roles.GroupBy(r => r.Department))
+                    {
+                        <div class="role-dept">
+                            <div class="small muted">@RoleCatalog.DepartmentName(group.Key)</div>
+                            @foreach (var r in group)
+                            {
+                                var state = _roles[r.Role];
+                                <div class="role-line">
+                                    <label><input type="checkbox" checked="@state.Held" @onchange="@(e => _roles[r.Role] = ((bool)e.Value!, (bool)e.Value! && state.Default))" /> @r.Name</label>
+                                    @if (state.Held)
+                                    {
+                                        <label class="small muted"><input type="checkbox" checked="@state.Default" @onchange="@(e => _roles[r.Role] = (true, (bool)e.Value!))" /> default</label>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <h3 class="h6 mt-3">Permissions</h3>
+                <p class="small muted">Role defaults apply unless you grant or revoke a permission for this person.</p>
+                <table class="t compact">
+                    <tbody>
+                        @foreach (var p in Enum.GetValues<Permission>().Where(p => !RoleCatalog.IsCeoOnly(p)))
+                        {
+                            var v = _perm[p];
+                            <tr>
+                                <td class="small">@PermissionInfo.Label(p)</td>
+                                <td style="white-space:nowrap">
+                                    <select class="form-select form-select-sm" style="min-width: 130px" value="@v" @onchange="@(e => _perm[p] = int.Parse(e.Value!.ToString()!))">
+                                        <option value="0">Role default</option>
+                                        <option value="1">Grant</option>
+                                        <option value="-1">Revoke</option>
+                                    </select>
+                                </td>
+                                <td class="small">@(preview.Contains(p) ? "✓ allowed" : "— denied")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+
+                @if (pending)
+                {
+                    <div class="btn-row">
+                        <button class="btn btn-primary" disabled="@(Busy || !_roles.Any(r => r.Value.Held))" @onclick="Approve">Approve &amp; activate</button>
+                    </div>
+                    <div class="form-grid mt-2">
+                        <div class="wide"><label class="f">Reason (for a rejection)</label><input class="form-control" @bind="_reason" /></div>
+                    </div>
+                    <div class="btn-row"><button class="btn btn-outline-danger" disabled="@Busy" @onclick="Reject">Reject registration</button></div>
+                }
+                else
+                {
+                    <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="SaveAccess">Save roles &amp; permissions</button></div>
+                }
+            }
+
+            @if (u.Status == UserStatus.Active)
+            {
+                <hr />
+                <h3 class="h6">Project responsibilities</h3>
+                @if (_memberships.Count == 0) { <div class="small muted">None yet — responsibilities are created when tasks are assigned, or on a project's Team tab.</div> }
+                <ul class="small">
+                    @foreach (var m in _memberships)
+                    {
+                        <li><a href="projects/@m.ProjectId?tab=team">@m.Project?.Code · @m.Project?.Name</a> — @m.Role.Humanize()</li>
+                    }
+                </ul>
+                <div class="form-grid">
+                    <div><label class="f">Set a new password</label><input type="password" class="form-control" @bind="_password" autocomplete="new-password" /></div>
+                    <div style="align-self:end"><button class="btn btn-outline-secondary" disabled="@(Busy || string.IsNullOrEmpty(_password))" @onclick="SetPassword">Set password</button></div>
+                    <div class="wide"><label class="f">Reason (for a deactivation)</label><input class="form-control" @bind="_reason" /></div>
+                </div>
+                <div class="btn-row">
+                    <button class="btn btn-outline-danger" disabled="@(Busy || u.Id == Me.Id)" @onclick="Deactivate">Deactivate user</button>
+                    <span class="small muted">Access stops immediately; open tasks move to the next responsible person (or become UNASSIGNED); history and documents are kept.</span>
+                </div>
+            }
+            else if (u.Status == UserStatus.Deactivated)
+            {
+                <div class="btn-row"><button class="btn btn-outline-primary" disabled="@Busy" @onclick="Reactivate">Reactivate</button></div>
+            }
+
+            @if (_history.Count > 0)
+            {
+                <hr />
+                <h3 class="h6">History</h3>
+                <ul class="small muted">
+                    @foreach (var a in _history)
+                    {
+                        <li>@Ui.DT(a.At) · <b>@a.Action</b> by @(a.Actor?.Name ?? "system")@(a.Details is null ? "" : $" — {a.Details}")</li>
+                    }
+                </ul>
+            }
+        </div>
+    };
+}

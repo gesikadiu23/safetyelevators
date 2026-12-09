@@ -9,31 +9,43 @@
 }
 
 @{
-    var isEng = Is(Role.Engineer);
-    var open = P.TechnicalStatus is TechnicalStatus.SiteVerification or TechnicalStatus.TechnicalDeviation;
+    var isEng = Is(Role.TechnicalManager, Role.SiteEngineer);
+    var isTm = Is(Role.TechnicalManager);
+    var open = P.TechnicalStatus is TechnicalStatus.VerificationPending or TechnicalStatus.SiteSurveyRequired or TechnicalStatus.TechnicalDeviation;
+    var survey = P.TechnicalStatus == TechnicalStatus.SiteSurveyRequired;
     var tDevs = P.Deviations.Where(d => d.Stage == DeviationStage.TechnicalVerification).OrderByDescending(d => d.CreatedAt).ToList();
 }
 
 <div class="gate @(P.TechnicalStatus == TechnicalStatus.TechnicallyVerified ? "pass" : "")" style="margin-bottom:16px">
     <div class="g-icon">@(P.TechnicalStatus == TechnicalStatus.TechnicallyVerified ? "✓" : "4")</div>
     <div>
-        <b>Gate: Technically verified</b>
+        <b>Gate: Final technical verification</b>
         <div class="small muted">
             @if (P.TechnicalStatus == TechnicalStatus.TechnicallyVerified)
             {
-                <span>Verified by @P.VerifiedByEngineer?.Name on @Ui.D(P.VerificationDate). @P.VerificationNotes</span>
+                <span>Confirmed by @P.VerifiedByEngineer?.Name on @Ui.D(P.VerificationDate). @P.VerificationNotes</span>
             }
             else
             {
-                <span>Site Visit → Measurements → Verification → Drawing Check. @(Wf.Settings.RequireTechnicalVerificationBeforeHyundaiAdvance ? "The Hyundai production order (advance payment) waits for this gate." : "")</span>
+                <span>The Technical Manager reviews the accepted quotation, specifications, latest drawings and any site survey. A site visit is
+                    needed only if the information is insufficient. Contract finalization and the Hyundai production order wait for this gate.</span>
             }
         </div>
     </div>
     <div class="ms-auto"><Pill Text="@P.TechnicalStatus.Humanize()" Tone="@Ui.Tone(P.TechnicalStatus)" /></div>
 </div>
 
+@if (P.VerificationSnapshot is { } snap)
+{
+    <div class="card-x">
+        <h2>Verified technical configuration</h2>
+        <p class="small muted">The reference for the contract and production. Later changes need a technical revision and the related approvals.</p>
+        <div class="pre small">@snap</div>
+    </div>
+}
+
 <div class="card-x flush">
-    <h2>Site measurements vs specification</h2>
+    <h2>Specification, drawings and site survey</h2>
     <div class="table-wrap">
         <table class="t">
             <thead><tr><th>Elevator</th><th>Shaft W × D</th><th>Pit</th><th>Overhead</th><th>Travel</th><th>Measured</th><th>Final drawing</th><th></th></tr></thead>
@@ -59,7 +71,7 @@
                         <td class="nowrap">
                             @if (isEng && open)
                             {
-                                <button class="btn btn-sm btn-outline-primary" @onclick="@(() => EditMeasure(e))">Measure</button>
+                                <button class="btn btn-sm btn-outline-primary" @onclick="@(() => EditMeasure(e))">@(survey ? "Measure" : "Measure (optional)")</button>
                                 @if (final is null && candidate is not null)
                                 {
                                     <button class="btn btn-sm btn-outline-success ms-1" @onclick="@(() => ApproveDrawing(candidate.Id))">Approve Rev.@candidate.Revision.ToString("00") as final</button>
@@ -71,7 +83,8 @@
             </tbody>
         </table>
     </div>
-    <div class="small muted" style="padding: 8px 20px 14px;">Values shown as specified → <b>measured</b>. Differences are highlighted; raise a technical deviation if they matter.</div>
+    <div class="small muted" style="padding: 8px 20px 14px;">Values shown as specified → <b>measured</b> (only if a site survey was made). Differences are highlighted;
+        choose Technical revision required if they matter.</div>
 </div>
 
 @if (_measureFor is not null)
@@ -95,8 +108,11 @@
 
 <div class="card-x flush">
     <div class="card-head" style="padding: 16px 20px 0;">
-        <h2>Technical deviations</h2>
-        @if (isEng && open) { <button class="btn btn-sm btn-outline-primary" @onclick="@(() => _dev = _dev is null ? new() : null)">Raise TECHNICAL DEVIATION</button> }
+        <h2>Technical revisions</h2>
+        @if (isEng && !isTm && P.TechnicalStatus is TechnicalStatus.VerificationPending or TechnicalStatus.TechnicalDeviation)
+        {
+            <button class="btn btn-sm btn-outline-primary" @onclick="@(() => _dev = _dev is null ? new() : null)">Raise TECHNICAL DEVIATION</button>
+        }
     </div>
     @if (_dev is not null)
     {
@@ -113,26 +129,60 @@
 
 <DocumentsPanel P="P" Changed="Changed" Title="Site documents" Categories="@(new[] { DocumentCategory.SiteMeasurementReport, DocumentCategory.Photo, DocumentCategory.Drawing, DocumentCategory.Other })" />
 
-@if (isEng && open)
+@if (survey && isEng)
+{
+    var unmeasured = P.Elevators.Where(e => e.SiteMeasurement is null).Select(e => e.Number).ToList();
+    <div class="card-x action">
+        <h2>Site survey</h2>
+        <p class="small">@(OpenTask(TaskType.SiteSurvey)?.Description)</p>
+        <ul class="checklist">
+            <li class="@(unmeasured.Count == 0 ? "ok" : "")">Measurements for every elevator @(unmeasured.Count > 0 ? $"(missing: {string.Join(", ", unmeasured)})" : "")</li>
+            <li class="@(_report is null ? "" : "ok")">Site survey report</li>
+        </ul>
+        <div class="form-grid">
+            <div><label class="f">Site survey report<span class="req">*</span></label><InputFile class="form-control" OnChange="@(e => _report = e.File.ToUpload())" /></div>
+            <div class="wide"><label class="f">Findings</label><textarea class="form-control" rows="2" @bind="_notes"></textarea></div>
+        </div>
+        <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="CompleteSurvey">Site survey completed — return to the Technical Manager</button></div>
+    </div>
+}
+
+@if (isTm && P.TechnicalStatus == TechnicalStatus.VerificationPending)
 {
     var missing = WorkflowService.ValidateVerification(P);
     <div class="card-x action @(missing.Count > 0 ? "warn" : "")">
-        <h2>Close technical verification</h2>
-        @if (missing.Count > 0)
+        <h2>Final technical verification — decision</h2>
+        <p class="small muted">Check that the specifications match the accepted quotation, the current drawing revisions, the site survey (if any),
+            possible changes in site conditions and open technical issues.</p>
+        <div class="choice">
+            @foreach (var (d, label) in Decisions)
+            {
+                <label class="@(_decision == d ? "on" : "")"><input type="radio" name="tdec" @onchange="@(() => Choose(d))" />@label</label>
+            }
+        </div>
+        @if (_decision == TechnicalDecision.TechnicallyConfirmed)
         {
-            <ul class="checklist">@foreach (var x in missing) { <li>@x</li> }</ul>
+            @if (missing.Count > 0)
+            {
+                <ul class="checklist mt-2">@foreach (var x in missing) { <li>@x</li> }</ul>
+            }
+            <label class="form-check mt-2"><input type="checkbox" class="form-check-input" @bind="_specsConfirmed" />
+                <span class="form-check-label">The specifications match the accepted quotation and the site conditions</span></label>
+            <textarea class="form-control mt-2" rows="2" placeholder="Technical comments (optional)" @bind="_notes"></textarea>
+            <div class="btn-row"><button class="btn btn-success" disabled="@Busy" @onclick="Decide">TECHNICALLY CONFIRMED</button></div>
         }
-        else
+        else if (_decision == TechnicalDecision.SiteSurveyRequired)
         {
-            <ul class="checklist">
-                <li class="ok">Site Measurement Report uploaded</li>
-                <li class="ok">All elevators measured, final drawing revisions approved</li>
-                <li class="ok">All deviations resolved and impacts approved</li>
-            </ul>
+            <label class="f mt-2">What must the site survey check?<span class="req">*</span></label>
+            <textarea class="form-control" rows="2" @bind="_notes"></textarea>
+            <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="Decide">SITE SURVEY REQUIRED</button></div>
         }
-        <label class="form-check mt-2"><input type="checkbox" class="form-check-input" @bind="_specsConfirmed" /> <span class="form-check-label">I confirm the final elevator specifications</span></label>
-        <textarea class="form-control mt-2" rows="2" placeholder="Verification notes" @bind="_notes"></textarea>
-        <div class="btn-row"><button class="btn btn-success" disabled="@Busy" @onclick="Verify">TECHNICALLY VERIFIED</button></div>
+        else if (_decision == TechnicalDecision.TechnicalRevisionRequired && _dev is not null)
+        {
+            <p class="small mt-2">Describe the change. If it affects price, deadline or configuration, the CEO must approve the impact before you can confirm.</p>
+            <DeviationForm Model="_dev" Elevators="P.Elevators" ShowHyundai="false" Technical="true" />
+            <div class="btn-row"><button class="btn btn-warning" disabled="@Busy" @onclick="Decide">TECHNICAL REVISION REQUIRED</button></div>
+        }
     </div>
 }
 
@@ -142,6 +192,21 @@
     private DeviationInput? _dev;
     private bool _specsConfirmed;
     private string? _notes;
+    private TechnicalDecision? _decision;
+    private FileUpload? _report;
+
+    private static readonly (TechnicalDecision, string)[] Decisions =
+    [
+        (TechnicalDecision.TechnicallyConfirmed, "A · Technically confirmed"),
+        (TechnicalDecision.SiteSurveyRequired, "B · Site survey required"),
+        (TechnicalDecision.TechnicalRevisionRequired, "C · Technical revision required"),
+    ];
+
+    private void Choose(TechnicalDecision d)
+    {
+        _decision = d;
+        _dev = d == TechnicalDecision.TechnicalRevisionRequired ? new DeviationInput() : null;
+    }
 
     private RenderFragment Cmp(int? spec, int? measured) => __builder =>
     {
@@ -173,5 +238,29 @@
         if (await Run(() => Wf.AddDeviationAsync(Me.Id, P.Id, _dev!), "TECHNICAL DEVIATION raised — routed for resolution.")) _dev = null;
     }
 
-    private Task Verify() => Run(() => Wf.MarkTechnicallyVerifiedAsync(Me.Id, P.Id, _specsConfirmed, _notes), "TECHNICALLY VERIFIED — gate passed.");
+    private async Task Decide()
+    {
+        var input = new TechnicalVerificationInput { Decision = _decision, SpecificationsConfirmed = _specsConfirmed, Comments = _notes, Revision = _dev };
+        var message = _decision switch
+        {
+            TechnicalDecision.TechnicallyConfirmed => "TECHNICALLY CONFIRMED — gate passed; Legal has been notified.",
+            TechnicalDecision.SiteSurveyRequired => "SITE SURVEY REQUIRED — the Site Engineer has the task.",
+            _ => "TECHNICAL REVISION REQUIRED — the revision has been routed."
+        };
+        if (await Run(() => Wf.DecideTechnicalVerificationAsync(Me.Id, P.Id, input), message))
+        {
+            _decision = null;
+            _dev = null;
+            _notes = null;
+        }
+    }
+
+    private async Task CompleteSurvey()
+    {
+        if (await Run(() => Wf.CompleteSiteSurveyAsync(Me.Id, P.Id, _report, _notes), "SITE SURVEY COMPLETED — back to the Technical Manager."))
+        {
+            _report = null;
+            _notes = null;
+        }
+    }
 }

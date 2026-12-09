@@ -70,6 +70,30 @@ public static class Uploads
     public static async Task<AppUser?> CurrentUserAsync(this AuthenticationStateProvider auth, WorkflowService wf)
     {
         var state = await auth.GetAuthenticationStateAsync();
-        return state.User.UserId() is { } id ? await wf.GetUserAsync(id) : null;
+        return state.User.UserId() is { } id && await wf.GetUserAsync(id) is { IsActive: true } u ? u : null;
+    }
+}
+
+public static class SessionClaims
+{
+    /// <summary>The account's security stamp at sign-in; a changed stamp ends the session.</summary>
+    public const string Stamp = "se:stamp";
+}
+
+/// <summary>
+/// Re-checks an open Blazor circuit every minute: a user the CEO deactivated (or whose password changed) is signed out of the
+/// live UI too, not only on the next page load (spec 0.4.5: access is cut off).
+/// </summary>
+public sealed class RevalidatingAuthStateProvider(ILoggerFactory loggerFactory, IServiceScopeFactory scopes)
+    : Microsoft.AspNetCore.Components.Server.RevalidatingServerAuthenticationStateProvider(loggerFactory)
+{
+    protected override TimeSpan RevalidationInterval => TimeSpan.FromMinutes(1);
+
+    protected override async Task<bool> ValidateAuthenticationStateAsync(AuthenticationState state, CancellationToken ct)
+    {
+        if (state.User.UserId() is not { } id) return false;
+        await using var scope = scopes.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<AccountService>()
+            .IsSessionValidAsync(id, state.User.FindFirstValue(SessionClaims.Stamp));
     }
 }

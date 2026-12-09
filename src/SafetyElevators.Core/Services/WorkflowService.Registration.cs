@@ -95,7 +95,7 @@ public partial class WorkflowService
         var p = new Project
         {
             CustomerId = customer.Id,
-            SalesAgentId = actor.Role == Role.SalesAgent ? actor.Id : customer.ResponsibleAgentId,
+            SalesAgentId = actor.HasRole(Role.SalesAgent) && !Access.Can(actor, Permission.ViewAllProjects) ? actor.Id : customer.ResponsibleAgentId,
             Code = await NextProjectCodeAsync(db),
             Status = ProjectStatus.Draft,
             ProductionLeadTimeDays = settings.ProductionLeadTimeDays,
@@ -154,7 +154,7 @@ public partial class WorkflowService
         {
             Require(p.Elevators.Count < Math.Max(p.TotalElevators, 1) || p.TotalElevators == 0,
                 $"The project declares {p.TotalElevators} elevators. Increase the total first.");
-            el = new Elevator { ProjectId = p.Id };
+            el = new Elevator { ProjectId = p.Id, Pricing = new PriceSheet { MarginPct = settings.DefaultMarginPct } };
             p.Elevators.Add(el);
         }
         else

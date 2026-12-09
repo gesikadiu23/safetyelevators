@@ -9,7 +9,7 @@
         <h1>Projects</h1>
         <div class="sub">@_list.Count project(s)</div>
     </div>
-    @if (Me.Role is Role.SalesAgent or Role.CommercialManager or Role.Ceo)
+    @if (Access.Can(Me, Permission.ManageCustomers))
     {
         <a class="btn btn-primary" href="projects/new">New project</a>
     }
@@ -82,10 +82,10 @@
     {
         _q = Q;
         _status = Status ?? "";
-        _agents = (await Wf.GetUsersAsync()).Where(u => u.Role == Role.SalesAgent).ToList();
+        _agents = Access.Can(Me, Permission.ViewAllProjects) ? await Wf.GetUsersWithRoleAsync(Role.SalesAgent) : [];
         await LoadAsync();
     }
 
     private async Task LoadAsync() =>
-        _list = await Wf.ListProjectsAsync(_q, Enum.TryParse<ProjectStatus>(_status, out var s) ? s : null, _agent == 0 ? null : _agent);
+        _list = await Wf.ListProjectsAsync(Me, _q, Enum.TryParse<ProjectStatus>(_status, out var s) ? s : null, _agent == 0 ? null : _agent);
 }

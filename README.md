@@ -18,8 +18,10 @@ dotnet run --project src/SafetyElevators.Web --launch-profile http
 ```
 
 Open http://localhost:5062. The first start creates the SQLite database (`src/SafetyElevators.Web/App_Data/`) and seeds
-demo customers and projects at different stages of the workflow. On the sign-in page, choose a person — each role sees
-its own tasks.
+demo customers and projects at different stages of the workflow. On the sign-in page, either sign in with a personal
+account or (demo installations only) click a demo user — each person sees only their own tasks and projects.
+To try the approval flow, choose **Request an account**, then sign in as the demo CEO (Gentian Basha) and approve the
+registration under **Administration**.
 
 To start over with fresh demo data, stop the app and delete `src/SafetyElevators.Web/App_Data/`.
 
@@ -27,7 +29,7 @@ To start over with fresh demo data, stop the app and delete `src/SafetyElevators
 dotnet test
 ```
 
-runs the workflow tests (30 tests covering the rules below).
+runs the workflow and access tests (49 tests covering the rules below).
 
 ## Deploy to Render
 
@@ -40,6 +42,9 @@ the app reads Render's `PORT`, trusts its HTTPS proxy and answers health checks 
 3. Open the service's **Environment** tab and copy the generated `Demo__AccessCode` (or replace it with your own long
    code). Give it to the people who should try the demo.
 4. Open the service URL (`https://safety-elevators-….onrender.com`), enter the access code and pick a user.
+5. For real use, set `Demo__EnableDemoSignIn` and `Demo__SeedDemoData` to `false` and set `Admin__Email`,
+   `Admin__Password` (and optionally `Admin__Name`) — the first CEO account is created from them on start-up. Everyone
+   else registers and waits for the CEO's approval.
 
 **Free vs paid.** The Blueprint uses the **free** plan: the service sleeps after 15 minutes without visitors (the
 first request then takes about a minute) and its files are wiped on every restart or deploy, so the demo data is
@@ -67,20 +72,38 @@ All business rules live in `WorkflowService` (split by phase: `Registration`, `Q
 `Technical`, `Contract`, `Finance`). The UI only calls its methods; each method checks the actor's role and the
 project's status and throws `WorkflowException` with a list of messages when something is missing.
 
-## Roles
+## Accounts, roles and access (spec v2, chapter 0)
 
-| Role | Demo user | Works on |
+**Registration → CEO approval → role assignment → access activation.** Every employee registers a personal account
+(name, e-mail, phone, password). The account is *Pending CEO approval* and sees nothing until the CEO approves it and
+assigns one or more roles. The CEO can later change roles and permissions, deactivate a user (access stops at once,
+open tasks move on, history is kept) or reactivate them. Every change is in the audit log.
+
+**Default access is denied.** A user sees and changes a project only if they are its Sales Agent, are a responsible
+person on its **Team** tab, or have an open task on it. Holding the same role is not enough. People with *View all
+projects* (CEO, Sales Manager by default) see everything. The check runs on the server for every read and every save.
+
+**Who gets a new task.** The project's responsible person for the role → the role's *default responsible* chosen by the
+CEO → the only holder of the role → otherwise the task is **UNASSIGNED** and the CEO is alerted to assign it.
+
+The 17 roles of the specification are defined, each with default permissions the CEO can grant or revoke per person:
+
+| Role | Demo user | Default permissions |
 |---|---|---|
-| Sales agent | Arben Hoxha, Elira Shehu | Customers, project registration, sending quotations, follow-ups, Won/Lost forms, deviation decisions with the client |
-| Quotation specialist | Dritan Kola | Hyundai registration, deviations, drawings, Price Builder, quotation revisions |
-| Commercial manager | Mira Leka | Margin approvals 20–25 %, counteroffers |
-| CEO | Gentian Basha | Margins below 20 %, contract term changes, material contract clauses, overdue escalations |
-| Legal | Ana Dervishi | Contract drafts, client comments (A/B/C), signatures |
-| Engineer | Klevis Marku | Site measurement, final drawings, *Technically Verified* gate |
-| Finance | Besa Gjoni | Invoices, collections, Hyundai advance and balance payments |
-| Production | Ilir Prifti | Production progress, factory release, delivery, installation |
+| CEO | Gentian Basha | All, including user administration (CEO only) |
+| Sales Manager | Mira Leka | View all projects, register customers, assign unassigned Sales tasks, reports |
+| Sales Agent | Arben Hoxha, Elira Shehu | Register customers and projects (own only) |
+| Quotation Specialist | Dritan Kola | See purchase costs and margins, edit the Price Builder |
+| Technical Manager, Site Engineer | Klevis Marku (both) | Technical Manager: assign unassigned Technical tasks; Site Engineer: own tasks and projects |
+| Legal Specialist | Ana Dervishi | Own tasks and projects |
+| Finance Specialist | Besa Gjoni | Receivables, supplier payments, cash position; reports |
+| Supply Chain Specialist, Spare Parts Manager | Ilir Prifti (both) | Own tasks and projects |
+| Installation Engineer, Certification Coordinator, Maintenance Manager / Coordinator / Technician, Service Manager, Marketing Specialist | — | Defined; their modules arrive in later stages |
 
-Cost build-ups (Hyundai price, freight, margin) are hidden from sales agents.
+A pending demo registration (Erjon Malaj) is waiting in the CEO's Administration panel.
+
+Purchase prices, cost build-ups and margins are removed from everything sent to users without *See purchase costs*;
+receivables, supplier payments and the cash position are removed for users without *See financials*.
 
 ## Workflow rules implemented
 
@@ -91,27 +114,42 @@ technical data and the architectural drawings are in place.
 
 **2 — Quotation.** Hyundai reference, deviations (requirement vs Hyundai's proposal, customer decision), drawing
 requests, and the Price Builder: `Selling price = Total cost / (1 − margin %)`.
-Approval levels: ≥ 25 % standard (no approval), 20–25 % Commercial Manager, < 20 % CEO. APPROVE / REJECT / MODIFY with
-comments; the task returns automatically to the quotation specialist. Revisions are numbered `R00`, `R01`, …
+The Quotation Specialist records costs only; new elevators start at the CEO's default margin (`Workflow:DefaultMarginPct`,
+25 %). **The CEO approves every price**: APPROVE, MODIFY (sets the margin) or RETURN FOR COST REVISION (with a comment),
+and the task returns automatically to the Quotation Specialist. A revision at a price the CEO already approved, on
+unchanged costs, needs no second approval. Revisions are numbered `R00`, `R01`, …
 
-**3 — Client decision.** Sending a quotation opens a follow-up 3 working days later; a follow-up cannot be closed without
-an outcome. Counteroffers go through approval. **Lost** requires reason, competitor, information source and whether the
-client confirmed the reason (reports keep confirmed and assumed reasons apart). *Postponed* creates a re-contact task.
-**Won** records final value and terms, locks the commercial terms (v1) and opens Legal and Engineer tasks.
+**3 — Client decision.** The Sales Agent sends the quotation and records it with **MARK AS SENT** (recipient, date
+sent, method); the follow-up is due 3 working days after the date sent and cannot be closed without an outcome. Every
+counteroffer goes to the CEO; the approved price is applied to the next revision. **Decision postponed** keeps the
+project active with a re-contact task (it is not a loss). **Lost** requires reason, competitor, information source and
+whether the client confirmed the reason (reports keep confirmed and assumed reasons apart); reopening a lost project
+archives the loss record instead of deleting it. **Won** needs documentary proof (written confirmation, signed quotation
+or PO) and the CEO-approved price of the sent quotation; it locks the commercial terms (v1) and opens Legal and
+Technical Manager tasks.
 
-**4 — Technical verification.** Site measurement against the quotation data, final drawing approval, and resolution of
-any execution-stage deviation. A deviation with a price impact blocks verification until it is approved.
+**4 — Final technical verification.** The Technical Manager reviews the accepted quotation, specifications, current
+drawings and any site survey, and decides: **A Technically confirmed** (records the verified configuration, approves the
+current drawings, notifies Legal), **B Site survey required** (the Site Engineer measures and uploads a report, then the
+task returns to the Technical Manager) or **C Technical revision required** (a technical deviation; a price, deadline or
+configuration impact needs the CEO's approval). Site measurements are optional otherwise.
 
 **5 — Contract.** Drafts and finals are versioned (*Contract Draft V01*, *Final Contract V02*). Client comments are
-classified A (editorial), B (legal/clause, Legal decides or escalates) and C (commercial — terms are locked, only a
-CEO-approved terms version can change them). Signing creates the client payment schedule.
+**A Standard** (Legal accepts or rejects; a rejection needs the reason) or **B Material** (warranty, liability,
+penalties, guarantees, insurance, termination… — the CEO decides). Value, payment terms and deadlines are locked terms:
+only a CEO-approved terms version can change them. The contract can be negotiated in parallel, but it is finalized and
+signed only after *Technically Verified*. Signing creates the client payment schedule.
 
-**6 — Finance.** Instalments are invoiced when their trigger happens (signing, before shipment, delivery,
-installation). Collection status: not due / due / overdue / partially paid / paid. Overdue payments alert Finance and
+**6 — Finance.** An instalment falls due when its trigger happens (signing, before shipment, delivery,
+installation — delivery and installation mean *all* elevators) plus its payment term; recording an invoice is
+optional. Collection status: not due / due / overdue / partially paid / paid. Overdue payments alert Finance and
 escalate to the CEO after 15 days.
-- **Gate #1** — client advance confirmed → Hyundai 30 % advance task (also waits for *Technically Verified*, see
-  assumptions) → paying it starts production.
-- **Gate #2** — Hyundai paid 100 % → the factory may release the goods.
+- **Production activation** — contract signed + *Technically Verified* → Hyundai 30 % advance task. The client's advance
+  is not a gate.
+- **Supplier payments** — Finance reviews and requests approval, the **CEO approves** (seeing the client's advance and the
+  net cash position after the payment), then Finance records it with the SWIFT reference (confirmation file optional).
+  Paying the advance starts production.
+- **Hyundai paid 100 %** → the factory may release the goods.
 The ledger shows client → Safety vs Safety → Hyundai and the net cash position for each project.
 
 **7 — Production.** ~60 days from the Hyundai advance; production started → in production → balance payment requested →
@@ -128,20 +166,28 @@ near-completion alerts.
 |---|---|---|
 | `Storage:DataPath` | `App_Data` | Folder for everything the app writes: SQLite database, `uploads/`, cookie-signing `keys/` |
 | `ConnectionStrings:Default` | `Data Source=safety-elevators.db` | SQLite file (relative paths are inside the data folder) |
-| `Demo:EnableDemoSignIn` | `true` | One-click sign-in as any demo user |
+| `Admin:Email`, `Admin:Password`, `Admin:Name` | *(empty)* | Creates the first CEO account on start-up if no user has that e-mail. Set them as secrets (`Admin__Email`, `Admin__Password`), not in the file. |
+| `Demo:EnableDemoSignIn` | `true` | One-click sign-in as any active demo user, without a password. Turn off for real data. |
 | `Demo:AccessCode` | *(empty)* | When set, visitors must enter this code once per browser before they can sign in. Use it on any public URL. |
 | `Demo:SeedDemoData` | `true` | Seed demo data into an empty database |
-| `Workflow:*` | see file | Margin thresholds, working-day deadlines, VAT, Hyundai advance %, lead time, alert windows |
+| `Workflow:*` | see file | Default margin, working-day deadlines, VAT, Hyundai advance %, lead time, alert windows |
+
+## Specification v2
+
+`docs/SPEC-V2-ANALYSIS.md` maps the updated specification to this code: architecture, data model, workflow mapping,
+gap analysis per chapter, the decisions that need business approval, and the staged roadmap. Stage 1 (accounts,
+roles, permissions, project access, task assignment) and the Stage 2 business rules D1–D11 (with the proposed
+defaults) are implemented; the rest is planned there.
 
 ## Assumptions and limits
 
-- **Hyundai advance waits for technical verification** as well as for the client's advance, so production is never
-  ordered on unverified dimensions. Set `Workflow:RequireTechnicalVerificationBeforeHyundaiAdvance` to `false` to
-  release it on Gate #1 alone.
-- **Sign-in is a demo.** Anyone who passes the access code can act as any user, including the CEO. Replace the demo
-  sign-in with real identity (e.g. Microsoft Entra ID) before real data goes in; roles come from the `Users` table.
-- **E-mail is not sent.** Messages "sent through the system" are recorded in an outbox table and in the project history;
-  connect an SMTP or Microsoft Graph sender to deliver them.
+- **Personal accounts** use e-mail + password (hashed with ASP.NET Core Identity's hasher; 5 failed attempts lock the
+  account for 15 minutes; a role change, deactivation or password change signs the user out within a minute).
+  While `Demo:EnableDemoSignIn` is on, anyone who passes the access code can still act as any demo user, including the
+  CEO — turn it off before real data goes in. Two-factor sign-in and password-reset e-mails need an e-mail sender
+  (see below) and are planned for a later stage.
+- **E-mail is not sent.** Quotations are recorded as sent with MARK AS SENT; contract messages are recorded in an outbox
+  table and in the project history. Connect an SMTP or Microsoft Graph sender to deliver them.
 - **Database schema** is created with `EnsureCreated`. Switch to EF Core migrations before the schema needs to evolve
   with live data.
 - Working days skip weekends only; Albanian public holidays are not configured.

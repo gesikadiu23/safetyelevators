@@ -10,18 +10,24 @@
 
 @{
     var l = WorkflowService.Ledger(P);
-    var isFin = Is(Role.Finance);
+    var isFin = Is(Role.FinanceSpecialist);
     var payAdvance = OpenTask(TaskType.PayHyundaiAdvance);
     var payBalance = OpenTask(TaskType.PayHyundaiBalance);
-    var gate1 = P.FinanceStatus >= FinanceStatus.ClientAdvanceConfirmed;
+    var advance = P.Instalments.Where(i => i.IsAdvance).ToList();
+    var clientAdvance = advance.Count > 0 && advance.All(i => i.State == InstalmentState.Paid);
+    var activation = P.Tasks.Any(t => t.Type == TaskType.PayHyundaiAdvance);
     var gate2 = P.FinanceStatus == FinanceStatus.HyundaiFullyPaid;
+    var supplierApprovals = P.Approvals.Where(a => a.Type == ApprovalType.SupplierPayment).OrderByDescending(a => a.RequestedAt).ToList();
 }
 
-<div class="grid g2" style="margin-bottom:16px">
-    <div class="gate @(gate1 ? "pass" : "")"><div class="g-icon">@(gate1 ? "✓" : "1")</div>
-        <div><b>Financial Gate #1 — client advance confirmed</b><div class="small muted">Unlocks the Hyundai @Wf.Settings.HyundaiAdvancePct.ToString("0")% advance (production order).</div></div></div>
+<div class="grid g3" style="margin-bottom:16px">
+    <div class="gate @(activation ? "pass" : "")"><div class="g-icon">@(activation ? "✓" : "1")</div>
+        <div><b>Production activation</b><div class="small muted">Contract signed + technically verified → the Hyundai @Wf.Settings.HyundaiAdvancePct.ToString("0")% advance
+            (production order), after the CEO's approval.</div></div></div>
+    <div class="gate @(clientAdvance ? "pass" : "")"><div class="g-icon">@(clientAdvance ? "✓" : "€")</div>
+        <div><b>Client advance @(clientAdvance ? "received" : "not yet received")</b><div class="small muted">Shown to the CEO with every supplier payment request — not a gate.</div></div></div>
     <div class="gate @(gate2 ? "pass" : "")"><div class="g-icon">@(gate2 ? "✓" : "2")</div>
-        <div><b>Financial Gate #2 — Hyundai 100% paid</b><div class="small muted">Unlocks factory release / ready for shipment.</div></div></div>
+        <div><b>Hyundai 100% paid</b><div class="small muted">Unlocks factory release / ready for shipment.</div></div></div>
 </div>
 
 <div class="grid g3">
@@ -29,10 +35,10 @@
         <div class="eyebrow">Client → Safety</div>
         <dl class="facts mt-2">
             <dt>Contract (incl. VAT)</dt><dd class="num">@Labels.Money2(l.ContractValueGross)</dd>
-            <dt>Invoiced</dt><dd class="num">@Labels.Money2(l.Invoiced)</dd>
+            <dt>Due so far</dt><dd class="num">@Labels.Money2(l.Due)</dd>
             <dt>Collected</dt><dd class="num"><b>@Labels.Money2(l.Collected)</b></dd>
             <dt>Receivable</dt><dd class="num">@Labels.Money2(l.Receivable)</dd>
-            <dt>Not yet invoiced</dt><dd class="num">@Labels.Money2(l.NotYetInvoiced)</dd>
+            <dt>Not yet due</dt><dd class="num">@Labels.Money2(l.NotYetDue)</dd>
         </dl>
     </div>
     <div class="card-x">
@@ -52,7 +58,8 @@
 </div>
 
 <div class="card-x flush">
-    <h2>Client payment schedule & invoices</h2>
+    <h2>Client payment schedule</h2>
+    <p class="small muted" style="padding: 0 20px;">An instalment is due from its trigger + payment term. Recording an invoice is optional.</p>
     <div class="table-wrap">
         <table class="t">
             <thead><tr><th>#</th><th>Instalment</th><th>Trigger</th><th class="num">Gross</th><th>Invoice</th><th>Due</th><th class="num">Paid</th><th class="num">Outstanding</th><th>Status</th></tr></thead>
@@ -65,31 +72,34 @@
                         <td><b>@i.Name</b><div class="small muted">@i.Percent.ToString("0.##")% · net @Labels.Money2(i.NetAmount) + VAT @Labels.Money2(i.VatAmount)</div></td>
                         <td>@i.Trigger.Humanize()@if (i.TriggeredOn is not null) { <div class="small muted">triggered @Ui.D(i.TriggeredOn)</div> }</td>
                         <td class="num">@Labels.Money2(i.GrossAmount)</td>
-                        <td>@if (i.Invoice is { } inv) { <span class="mono">@inv.InvoiceNo</span><div class="small"><FileLink Id="inv.DocumentId" Text="file" /></div> } else { <span class="muted">@i.State.Humanize()</span> }</td>
-                        <td class="nowrap">@Ui.D(i.Invoice?.DueDate)</td>
+                        <td>@if (i.Invoice is { } inv) { <span class="mono">@inv.InvoiceNo</span><div class="small"><FileLink Id="inv.DocumentId" Text="file" /></div> }
+                            else if (isFin && i.State != InstalmentState.Pending) { <button class="btn btn-sm btn-link p-0" @onclick="@(() => ToggleInvoice(i.Id))">Record invoice (optional)</button> }
+                            else { <span class="muted">—</span> }</td>
+                        <td class="nowrap">@Ui.D(i.DueDate)</td>
                         <td class="num">@Labels.Money2(i.PaidAmount)</td>
-                        <td class="num">@(i.Invoice is null ? "—" : Labels.Money2(i.Outstanding))</td>
-                        <td><Pill Text="@(cs == CollectionStatus.NotInvoiced ? i.State.Humanize() : cs.Humanize())" Tone="@Ui.Tone(cs)" /></td>
+                        <td class="num">@(i.State == InstalmentState.Pending ? "—" : Labels.Money2(i.Outstanding))</td>
+                        <td><Pill Text="@(cs == CollectionStatus.NotTriggered ? "Not triggered" : cs.Humanize())" Tone="@Ui.Tone(cs)" /></td>
                     </tr>
-                    @if (isFin && i.State == InstalmentState.AwaitingInvoice)
+                    @if (isFin && i.Invoice is null && _invoiceOpen.Contains(i.Id))
                     {
                         var f = InvForm(i.Id);
                         <tr><td></td><td colspan="8" style="background:#f6f9ff">
-                            <b>Task 6.1 — Issue client invoice</b>
+                            <b>Record invoice (optional)</b>
                             <div class="form-grid mt-2">
                                 <div><label class="f">Invoice No.<span class="req">*</span></label><input class="form-control" @bind="f.InvoiceNo" /></div>
                                 <div><label class="f">Invoice date<span class="req">*</span></label><input type="date" class="form-control" @bind="f.InvoiceDate" /></div>
-                                <div><label class="f">Due date (default +@i.PaymentTermDays days)</label><input type="date" class="form-control" @bind="f.DueDate" /></div>
+                                <div><label class="f">Due date (default @Ui.D(i.DueDate))</label><input type="date" class="form-control" @bind="f.DueDate" /></div>
                                 <div><label class="f">Invoice file</label><InputFile class="form-control" OnChange="@(e => f.File = e.File.ToUpload())" /></div>
                             </div>
-                            <div class="btn-row"><button class="btn btn-sm btn-primary" disabled="@Busy" @onclick="@(() => Invoice(i))">Issue invoice (@Labels.Money2(i.GrossAmount))</button></div>
+                            <div class="btn-row"><button class="btn btn-sm btn-primary" disabled="@Busy" @onclick="@(() => Invoice(i))">Save invoice</button>
+                                <button class="btn btn-sm btn-link" @onclick="@(() => ToggleInvoice(i.Id))">Cancel</button></div>
                         </td></tr>
                     }
-                    @if (isFin && i.State == InstalmentState.Invoiced)
+                    @if (isFin && i.State == InstalmentState.Due)
                     {
                         var f = PayForm(i.Id);
                         <tr><td></td><td colspan="8" style="background:#f6fcf8">
-                            <b>Task 6.2 — Collect client payment</b> <span class="small muted">@string.Join(" · ", i.Payments.Select(p => $"{Labels.Money2(p.Amount)} on {Ui.D(p.PaidOn)} ({p.BankReference})"))</span>
+                            <b>Collect client payment</b> <span class="small muted">@string.Join(" · ", i.Payments.Select(p => $"{Labels.Money2(p.Amount)} on {Ui.D(p.PaidOn)} ({p.BankReference})"))</span>
                             <div class="form-grid mt-2">
                                 <div><label class="f">Paid on<span class="req">*</span></label><input type="date" class="form-control" @bind="f.PaidOn" /></div>
                                 <div><label class="f">Amount €<span class="req">*</span></label><input type="number" step="0.01" class="form-control" @bind="f.Amount" /></div>
@@ -112,31 +122,52 @@
         <tbody>
             @foreach (var s in P.SupplierPayments.OrderBy(s => s.PaidOn))
             {
-                <tr><td>@s.Type</td><td>@Ui.D(s.PaidOn)</td><td class="num">@Labels.Money2(s.Amount)</td><td class="mono">@s.SwiftReference</td><td><FileLink Id="s.DocumentId" Text="SWIFT" /></td></tr>
+                <tr><td>@s.Type</td><td>@Ui.D(s.PaidOn)</td><td class="num">@Labels.Money2(s.Amount)</td><td class="mono">@s.SwiftReference</td><td>@if (s.DocumentId is not null) { <FileLink Id="s.DocumentId" Text="SWIFT" /> } else { <span class="muted">—</span> }</td></tr>
             }
         </tbody>
     </table>
     @if (P.SupplierPayments.Count == 0)
     {
         <div class="empty px-3">
-            @if (!gate1) { <span>No Hyundai payment yet — the advance is only created after the client's advance is confirmed.</span> }
-            else if (payAdvance is null && Wf.Settings.RequireTechnicalVerificationBeforeHyundaiAdvance && P.TechnicalStatus != TechnicalStatus.TechnicallyVerified)
-            { <span>Client advance confirmed. The Hyundai advance waits for the <b>Technically Verified</b> gate.</span> }
+            @if (!activation) { <span>No Hyundai payment yet — the advance opens once the contract is signed and the project is technically verified.</span> }
         </div>
     }
     @foreach (var (task, type) in new[] { (payAdvance, SupplierPaymentType.Advance), (payBalance, SupplierPaymentType.Balance) })
     {
         if (task is null || !isFin) continue;
-        var f = HdForm(type);
+        var mine = supplierApprovals.Where(a => a.RelatedId == (int)type).ToList();
+        var pending = mine.FirstOrDefault(a => a.Status == ApprovalStatus.Pending);
+        var approvedTotal = mine.Where(a => a.Status is ApprovalStatus.Approved or ApprovalStatus.Modified).Sum(a => a.ModifiedValue ?? a.RequestedValue ?? 0);
+        var approvedOpen = approvedTotal - P.SupplierPayments.Where(s => s.Type == type).Sum(s => s.Amount);
+        var lastRejected = mine.FirstOrDefault(a => a.Status == ApprovalStatus.Rejected);
         <div style="padding: 0 20px 16px;">
             <div class="alert-x warn"><b>@task.Title</b><div class="pre small">@task.Description</div></div>
-            <div class="form-grid">
-                <div><label class="f">Paid on<span class="req">*</span></label><input type="date" class="form-control" @bind="f.PaidOn" /></div>
-                <div><label class="f">Amount €<span class="req">*</span></label><input type="number" step="0.01" class="form-control" @bind="f.Amount" /></div>
-                <div><label class="f">SWIFT reference<span class="req">*</span></label><input class="form-control" @bind="f.Reference" /></div>
-                <div><label class="f">SWIFT / payment confirmation<span class="req">*</span></label><InputFile class="form-control" OnChange="@(e => f.Proof = e.File.ToUpload())" /></div>
-            </div>
-            <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="@(() => PayHyundai(type))">Record Hyundai @type.ToString().ToLower() payment</button></div>
+            @if (pending is not null)
+            {
+                <div class="alert-x info">Waiting for the CEO's approval — <b>@pending.Title</b> (requested @Ui.DT(pending.RequestedAt)).</div>
+            }
+            else if (approvedOpen > 0.01m)
+            {
+                var f = HdForm(type, approvedOpen);
+                <div class="alert-x ok">The CEO approved <b>@Labels.Money2(approvedOpen)</b>. Record the payment once it is made.</div>
+                <div class="form-grid">
+                    <div><label class="f">Paid on<span class="req">*</span></label><input type="date" class="form-control" @bind="f.PaidOn" /></div>
+                    <div><label class="f">Amount €<span class="req">*</span></label><input type="number" step="0.01" class="form-control" @bind="f.Amount" /></div>
+                    <div><label class="f">SWIFT reference<span class="req">*</span></label><input class="form-control" @bind="f.Reference" /></div>
+                    <div><label class="f">SWIFT / payment confirmation</label><InputFile class="form-control" OnChange="@(e => f.Proof = e.File.ToUpload())" /></div>
+                </div>
+                <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="@(() => PayHyundai(type))">Record Hyundai @type.ToString().ToLower() payment</button></div>
+            }
+            else
+            {
+                @if (lastRejected is not null)
+                {
+                    <div class="alert-x err">Last request rejected by the CEO: “@lastRejected.DecisionComment”</div>
+                }
+                <p class="small">Review the payment, then send it to the CEO. The request shows the client's advance and the project's cash position.</p>
+                <textarea class="form-control" rows="2" placeholder="Finance notes for the CEO (optional)" @bind="_reviewNotes"></textarea>
+                <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="@(() => RequestApproval(type))">Request CEO approval</button></div>
+            }
         </div>
     }
 </div>
@@ -145,6 +176,13 @@
     private readonly Dictionary<int, InvoiceInput> _inv = [];
     private readonly Dictionary<int, PaymentInput> _pay = [];
     private readonly Dictionary<SupplierPaymentType, PaymentInput> _hd = [];
+    private readonly HashSet<int> _invoiceOpen = [];
+    private string? _reviewNotes;
+
+    private void ToggleInvoice(int id)
+    {
+        if (!_invoiceOpen.Remove(id)) _invoiceOpen.Add(id);
+    }
 
     private InvoiceInput InvForm(int id) => _inv.TryGetValue(id, out var f) ? f : _inv[id] = new InvoiceInput
     {
@@ -156,16 +194,16 @@
         PaidOn = Wf.Today, Amount = P.Instalments.First(x => x.Id == id).Outstanding
     };
 
-    private PaymentInput HdForm(SupplierPaymentType t)
-    {
-        if (_hd.TryGetValue(t, out var f)) return f;
-        var l = WorkflowService.Ledger(P);
-        return _hd[t] = new PaymentInput { PaidOn = Wf.Today, Amount = t == SupplierPaymentType.Advance ? Wf.HyundaiAdvanceAmount(P) - l.HyundaiPaid : l.HyundaiOutstanding };
-    }
+    private PaymentInput HdForm(SupplierPaymentType t, decimal approved) =>
+        _hd.TryGetValue(t, out var f) ? f : _hd[t] = new PaymentInput { PaidOn = Wf.Today, Amount = approved };
 
     private async Task Invoice(ClientInstalment i)
     {
-        if (await Run(() => Wf.IssueInvoiceAsync(Me.Id, i.Id, InvForm(i.Id)), "Invoice issued — collection is now monitored.")) _inv.Remove(i.Id);
+        if (await Run(() => Wf.IssueInvoiceAsync(Me.Id, i.Id, InvForm(i.Id)), "Invoice recorded."))
+        {
+            _inv.Remove(i.Id);
+            _invoiceOpen.Remove(i.Id);
+        }
     }
 
     private async Task Pay(ClientInstalment i)
@@ -175,6 +213,11 @@
 
     private async Task PayHyundai(SupplierPaymentType t)
     {
-        if (await Run(() => Wf.RecordHyundaiPaymentAsync(Me.Id, P.Id, t, HdForm(t)), $"Hyundai {t.ToString().ToLower()} payment recorded.")) _hd.Remove(t);
+        if (await Run(() => Wf.RecordHyundaiPaymentAsync(Me.Id, P.Id, t, _hd[t]), $"Hyundai {t.ToString().ToLower()} payment recorded.")) _hd.Remove(t);
+    }
+
+    private async Task RequestApproval(SupplierPaymentType t)
+    {
+        if (await Run(() => Wf.RequestSupplierPaymentApprovalAsync(Me.Id, P.Id, t, _reviewNotes), "Sent to the CEO for approval.")) _reviewNotes = null;
     }
 }

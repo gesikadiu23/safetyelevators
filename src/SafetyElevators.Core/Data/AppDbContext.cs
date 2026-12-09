@@ -33,6 +33,33 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<Invoice> Invoices => Set<Invoice>();
     public DbSet<ClientPayment> ClientPayments => Set<ClientPayment>();
     public DbSet<SupplierPayment> SupplierPayments => Set<SupplierPayment>();
+    public DbSet<ProjectMember> ProjectMembers => Set<ProjectMember>();
+    public DbSet<AuditEntry> Audit => Set<AuditEntry>();
+
+    /// <summary>Set by the services for the acting user; changes outside it are refused (see <see cref="AccessScope"/>).
+    /// Null for system processes such as the alert job.</summary>
+    public AccessScope? Scope { get; set; }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        Scope?.Check(ChangeTracker);
+        var created = CreatedProjects();
+        var n = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        Scope?.Projects?.UnionWith(created.Select(p => p.Id));   // a project the user just registered is theirs
+        return n;
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        Scope?.Check(ChangeTracker);
+        var created = CreatedProjects();
+        var n = base.SaveChanges(acceptAllChangesOnSuccess);
+        Scope?.Projects?.UnionWith(created.Select(p => p.Id));
+        return n;
+    }
+
+    private List<Project> CreatedProjects() =>
+        ChangeTracker.Entries<Project>().Where(e => e.State == EntityState.Added).Select(e => e.Entity).ToList();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder builder)
     {
@@ -45,6 +72,38 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     protected override void OnModelCreating(ModelBuilder b)
     {
+        b.Entity<AppUser>(e =>
+        {
+            e.HasIndex(u => u.NormalizedEmail).IsUnique();
+            e.OwnsMany(u => u.Roles, r =>
+            {
+                r.ToTable("UserRoles");
+                r.WithOwner().HasForeignKey("UserId");
+                r.HasKey("UserId", nameof(UserRole.Role));
+            });
+            e.OwnsMany(u => u.PermissionOverrides, r =>
+            {
+                r.ToTable("UserPermissions");
+                r.WithOwner().HasForeignKey("UserId");
+                r.HasKey("UserId", nameof(UserPermission.Permission));
+            });
+            e.Navigation(u => u.Roles).AutoInclude();
+            e.Navigation(u => u.PermissionOverrides).AutoInclude();
+        });
+
+        b.Entity<ProjectMember>(e =>
+        {
+            e.HasIndex(m => new { m.ProjectId, m.UserId, m.Role });
+            e.HasOne(m => m.User).WithMany().HasForeignKey(m => m.UserId);
+            e.HasOne(m => m.Project).WithMany(p => p.Members).HasForeignKey(m => m.ProjectId);
+        });
+
+        b.Entity<AuditEntry>(e =>
+        {
+            e.HasOne(a => a.Actor).WithMany().HasForeignKey(a => a.ActorId);
+            e.HasOne(a => a.SubjectUser).WithMany().HasForeignKey(a => a.SubjectUserId);
+        });
+
         b.Entity<Customer>(e =>
         {
             e.HasIndex(c => c.NormalizedName).IsUnique();
@@ -55,7 +114,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
         {
             e.HasIndex(p => p.Code).IsUnique();
             e.HasOne(p => p.Customer).WithMany(c => c.Projects).HasForeignKey(p => p.CustomerId);
-            e.HasOne(p => p.LostRecord).WithOne().HasForeignKey<LostRecord>(l => l.ProjectId);
+            e.HasMany(p => p.LostRecords).WithOne().HasForeignKey(l => l.ProjectId);
+            e.Ignore(p => p.LostRecord);
             e.HasOne(p => p.WonRecord).WithOne().HasForeignKey<WonRecord>(w => w.ProjectId);
             e.HasOne(p => p.Contract).WithOne(c => c.Project).HasForeignKey<Contract>(c => c.ProjectId);
         });

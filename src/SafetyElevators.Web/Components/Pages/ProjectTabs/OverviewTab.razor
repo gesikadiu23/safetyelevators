@@ -80,13 +80,13 @@
         @if (P.Messages.Count > 0)
         {
             <div class="card-x flush">
-                <h2>Sent through the system</h2>
+                <h2>Sent to the client</h2>
                 <table class="t">
-                    <thead><tr><th>When</th><th>To</th><th>Subject</th><th>Attachments</th><th>By</th></tr></thead>
+                    <thead><tr><th>When</th><th>To</th><th>How</th><th>Subject</th><th>Attachments</th><th>Recorded by</th></tr></thead>
                     <tbody>
                         @foreach (var m in P.Messages.OrderByDescending(m => m.SentAt))
                         {
-                            <tr><td class="nowrap">@Ui.DT(m.SentAt)</td><td>@m.To</td><td>@m.Subject</td><td class="small">@m.Attachments</td><td>@m.SentBy?.Name</td></tr>
+                            <tr><td class="nowrap">@Ui.D(m.SentAt)</td><td>@m.To</td><td class="small">@m.Method.Humanize()</td><td>@m.Subject</td><td class="small">@m.Attachments</td><td>@m.SentBy?.Name</td></tr>
                         }
                     </tbody>
                 </table>

@@ -6,7 +6,7 @@
 <div class="page-head">
     <div>
         <h1>Approvals</h1>
-        <div class="sub">Only exceptions reach you: low margins, counteroffers, material contract requests, commercial term changes and costly deviations.</div>
+        <div class="sub">Every quotation price and counteroffer, material contract changes, commercial term changes, deviations with a price impact and supplier payments.</div>
     </div>
 </div>
 
@@ -46,7 +46,7 @@
                 @if (a.DecidedAt is not null)
                 {
                     <div class="mt-2"><span class="muted">Decision by</span> @a.DecidedBy?.Name @Ui.DT(a.DecidedAt.Value)
-                        @if (a.ModifiedValue is { } mv) { <span> · modified to <b>@(a.Type == ApprovalType.QuotationMargin ? $"{mv:0.##}%" : Labels.Money(mv))</b></span> }
+                        @if (a.ModifiedValue is { } mv) { <span> · modified to <b>@(a.Type == ApprovalType.QuotationPrice ? $"{mv:0.##}%" : Labels.Money(mv))</b></span> }
                         @if (!string.IsNullOrWhiteSpace(a.DecisionComment)) { <div class="pre">“@a.DecisionComment”</div> }
                     </div>
                 }
@@ -60,17 +60,17 @@
                     <label class="f">Comment / modification</label>
                     <textarea class="form-control" rows="2" @bind="f.Comment"></textarea>
                 </div>
-                @if (a.Type is ApprovalType.QuotationMargin or ApprovalType.Counteroffer or ApprovalType.CommercialTermsChange)
+                @if (a.Type is ApprovalType.QuotationPrice or ApprovalType.Counteroffer or ApprovalType.CommercialTermsChange or ApprovalType.SupplierPayment)
                 {
                     <div>
-                        <label class="f">@(a.Type == ApprovalType.QuotationMargin ? "Modified margin %" : "Modified value €") (for MODIFY)</label>
+                        <label class="f">@(a.Type switch { ApprovalType.QuotationPrice => "Modified margin %", ApprovalType.SupplierPayment => "Approved amount €", _ => "Modified value €" }) (for MODIFY)</label>
                         <input type="number" step="0.01" class="form-control" @bind="f.Value" />
                     </div>
                 }
             </div>
             <div class="btn-row">
                 <button class="btn btn-success" disabled="@Busy" @onclick="@(() => Decide(a, ApprovalDecision.Approve))">APPROVE</button>
-                <button class="btn btn-outline-danger" disabled="@Busy" @onclick="@(() => Decide(a, ApprovalDecision.Reject))">REJECT</button>
+                <button class="btn btn-outline-danger" disabled="@Busy" @onclick="@(() => Decide(a, ApprovalDecision.Reject))">@(a.Type == ApprovalType.QuotationPrice ? "RETURN FOR COST REVISION" : "REJECT")</button>
                 <button class="btn btn-outline-primary" disabled="@Busy" @onclick="@(() => Decide(a, ApprovalDecision.Modify))">MODIFY</button>
             </div>
         }
@@ -103,7 +103,7 @@
     {
         var f = Form(a.Id);
         if (await Run(() => Wf.DecideAsync(Me.Id, a.Id, d, f.Comment, d == ApprovalDecision.Modify ? f.Value : null),
-                $"{a.Title}: {d.ToString().ToUpperInvariant()} recorded — the task has been routed back automatically."))
+                $"{a.Title}: {(a.Type == ApprovalType.QuotationPrice && d == ApprovalDecision.Reject ? "RETURNED FOR COST REVISION" : d.ToString().ToUpperInvariant())} recorded — the task has been routed back automatically."))
             await LoadAsync();
     }
 }

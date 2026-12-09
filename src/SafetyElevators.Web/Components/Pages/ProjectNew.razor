@@ -40,7 +40,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _customers = await Customers.SearchAsync(null);
+        _customers = await Customers.SearchAsync(Me, null);
         if (CustomerId is { } id) _p.CustomerId = id;
     }
 

@@ -34,6 +34,23 @@ public class QuotationTermsInput
     public string? Notes { get; set; }
 }
 
+public class TechnicalVerificationInput
+{
+    public TechnicalDecision? Decision { get; set; }
+    public bool SpecificationsConfirmed { get; set; }
+    public string? Comments { get; set; }
+    /// <summary>Option C: the change that requires a technical revision.</summary>
+    public DeviationInput? Revision { get; set; }
+}
+
+public class QuotationSentInput
+{
+    public string Recipient { get; set; } = "";
+    public DateOnly? SentOn { get; set; }
+    public SendMethod? Method { get; set; }
+    public string? Notes { get; set; }
+}
+
 public class FollowUpInput
 {
     public FollowUpOutcome? Outcome { get; set; }
@@ -41,6 +58,7 @@ public class FollowUpInput
     public DateOnly? ExpectedDecisionDate { get; set; }
     public string? TechnicalChange { get; set; }
     public decimal? CounterofferPrice { get; set; }
+    public DateOnly? RecontactDate { get; set; }
 }
 
 public class LostInput
@@ -65,7 +83,7 @@ public class WonInput
     public DateOnly? ExpectedContractDate { get; set; }
     public DateOnly? ExpectedDelivery { get; set; }
     public string? SpecialConditions { get; set; }
-    public bool? WrittenConfirmationAttached { get; set; }
+    /// <summary>Documentary proof of the client's acceptance (written confirmation, signed quotation…). Mandatory unless a PO is attached.</summary>
     public FileUpload? WrittenConfirmation { get; set; }
     public FileUpload? PurchaseOrder { get; set; }
 }
@@ -83,6 +101,10 @@ public class SiteMeasurementInput
 public class ContractCommentInput
 {
     public ContractCommentCategory? Category { get; set; }
+    /// <summary>Standard changes: Legal's own decision (true = accept, false = reject).</summary>
+    public bool? Accept { get; set; }
+    /// <summary>Material changes: what the change affects.</summary>
+    public ContractChangeArea? Area { get; set; }
     public string Clause { get; set; } = "";
     public string ClientRequest { get; set; } = "";
     public string? StandardPosition { get; set; }
@@ -146,10 +168,10 @@ public record CommercialTermsPayload(decimal ContractValue, string PaymentTerms,
 
 public record ProjectLedger(
     decimal ContractValueGross,
-    decimal Invoiced,
+    decimal Due,
     decimal Collected,
     decimal Receivable,
-    decimal NotYetInvoiced,
+    decimal NotYetDue,
     decimal HyundaiPoValue,
     decimal HyundaiPaid,
     decimal HyundaiOutstanding)

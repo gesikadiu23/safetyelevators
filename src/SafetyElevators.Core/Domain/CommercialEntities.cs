@@ -122,6 +122,9 @@ public class Counteroffer
 /// <summary>Lost Opportunity Form (Phase 3 E).</summary>
 public class LostRecord
 {
+    /// <summary>Set when the opportunity was reopened; the record is kept for history but no longer counts as a loss.</summary>
+    public DateTime? ReopenedAt { get; set; }
+    public int? ReopenedById { get; set; }
     public int Id { get; set; }
     public int ProjectId { get; set; }
     public LossReason PrimaryReason { get; set; }

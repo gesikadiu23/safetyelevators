@@ -14,7 +14,7 @@
                 {
                     <span>@t.Project.Code · @t.Project.Name · @t.Project.Customer?.CompanyName · </span>
                 }
-                @(t.AssignedUser?.Name ?? t.AssignedRole.Humanize() + " team")
+                @if (t.AssignedUser is not null) { @t.AssignedUser.Name } else { <span class="text-danger fw-semibold">UNASSIGNED</span><span> · @t.AssignedRole.Humanize()</span> }
                 @if (!t.IsOpen) { <span> · @t.Status.Humanize() @Ui.D(t.CompletedAt)@(t.Outcome is null ? "" : $": {t.Outcome}")</span> }
             </span>
         </div>

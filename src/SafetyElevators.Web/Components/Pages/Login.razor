@@ -4,67 +4,102 @@
 @layout EmptyLayout
 @inject WorkflowService Wf
 @inject AccessGate Gate
+@inject IConfiguration Cfg
 
 <PageTitle>Sign in · Safety Elevators</PageTitle>
 
-<div style="max-width: 860px; margin: 48px auto; padding: 0 16px;">
+<div style="max-width: 900px; margin: 48px auto; padding: 0 16px;">
     <div class="eyebrow">Safety Elevators</div>
     <h1 style="font-size: 1.8rem; margin: 6px 0 6px;">Operations system</h1>
-    <p class="muted" style="max-width: 620px;">
-        Demo sign-in: choose who you are. Each role sees its own tasks — the workflow moves work between
-        Sales, Quotation, the CEO, Legal, Engineering, Finance and Production.
+    <p class="muted" style="max-width: 640px;">
+        Sign in with your personal account. New employees request an account; the CEO approves it and assigns roles,
+        projects and permissions before any information becomes visible.
     </p>
 
-    <form method="post" action="/auth/login">
-        <AntiforgeryToken />
-        <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+    @if (_message is { } m)
+    {
+        <div class="alert-x @m.Tone" style="max-width: 460px;">@m.Text</div>
+    }
 
-        @if (Error == "code")
-        {
-            <div class="alert-x err" style="max-width: 420px;">That access code is not correct.</div>
-        }
-        else if (Error == "expired")
-        {
-            <div class="alert-x warn" style="max-width: 420px;">The sign-in page had expired. Please choose your user again.</div>
-        }
-        @if (_needCode)
-        {
-            <div class="card-x" style="max-width: 420px; margin-top: 16px;">
-                <label class="f" for="accessCode">Access code<span class="req">*</span></label>
-                <input id="accessCode" name="accessCode" type="password" class="form-control" autocomplete="current-password" required autofocus />
-                <div class="small muted mt-1">Asked once per browser, then remembered for 30 days.</div>
-            </div>
-        }
-
-        <div class="grid g3" style="margin-top: 24px;">
-            @foreach (var u in _users)
+    <div class="grid" style="grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 32px; align-items: start; margin-top: 16px;">
+        <form method="post" action="/auth/login" class="card-x" style="margin:0">
+            <AntiforgeryToken />
+            <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+            <h2>Sign in</h2>
+            @if (_needCode)
             {
-                <button type="submit" name="userId" value="@u.Id" class="card-x text-start" style="cursor:pointer; margin:0;">
-                    <div style="display:flex; gap:12px; align-items:center;">
-                        <div class="avatar" style="background: var(--accent);">@u.Initials</div>
-                        <div>
-                            <b>@u.Name</b><br />
-                            <span class="muted small">@u.Role.Humanize()</span>
-                        </div>
-                    </div>
-                </button>
+                <label class="f" for="accessCode">Access code<span class="req">*</span></label>
+                <input id="accessCode" name="accessCode" type="password" class="form-control" autocomplete="off" required />
+                <div class="small muted mt-1 mb-2">Asked once per browser, then remembered for 30 days.</div>
             }
-        </div>
-    </form>
+            <label class="f" for="email">E-mail<span class="req">*</span></label>
+            <input id="email" name="email" type="email" class="form-control" autocomplete="username" required autofocus />
+            <label class="f mt-2" for="password">Password<span class="req">*</span></label>
+            <input id="password" name="password" type="password" class="form-control" autocomplete="current-password" required />
+            <div class="btn-row"><button type="submit" class="btn btn-primary">Sign in</button></div>
+            <div class="small mt-2">No account yet? <a href="register">Request an account</a></div>
+        </form>
+
+        @if (_demo)
+        {
+            <form method="post" action="/auth/demo">
+                <AntiforgeryToken />
+                <input type="hidden" name="returnUrl" value="@ReturnUrl" />
+                <h2 style="margin-top:0">Demo users</h2>
+                <p class="small muted">Demo installation only: one click signs in as an approved demo employee (no password).
+                    Several people hold more than one role.</p>
+                @if (_needCode)
+                {
+                    <label class="f" for="demoCode">Access code<span class="req">*</span></label>
+                    <input id="demoCode" name="accessCode" type="password" class="form-control" autocomplete="off" style="max-width: 280px" />
+                }
+                <div class="grid g2" style="margin-top: 12px;">
+                    @foreach (var u in _users)
+                    {
+                        <button type="submit" name="userId" value="@u.Id" class="card-x text-start" style="cursor:pointer; margin:0; padding: 10px 12px;">
+                            <div style="display:flex; gap:10px; align-items:center;">
+                                <div class="avatar" style="background: var(--accent);">@u.Initials</div>
+                                <div style="min-width:0">
+                                    <b>@u.Name</b><br />
+                                    <span class="muted small">@u.RoleNames</span>
+                                </div>
+                            </div>
+                        </button>
+                    }
+                </div>
+            </form>
+        }
+    </div>
 </div>
 
 @code {
     [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
     [SupplyParameterFromQuery] private string? ReturnUrl { get; set; }
     [SupplyParameterFromQuery] private string? Error { get; set; }
+    [SupplyParameterFromQuery] private string? Registered { get; set; }
 
     private List<AppUser> _users = [];
-    private bool _needCode;
+    private bool _needCode, _demo;
+    private (string Text, string Tone)? _message;
 
     protected override async Task OnInitializedAsync()
     {
-        _users = await Wf.GetUsersAsync();
+        _demo = Cfg.GetValue<bool>("Demo:EnableDemoSignIn");
+        if (_demo) _users = (await Wf.GetUsersAsync()).Where(u => u.IsActive).OrderBy(u => u.Roles.Min(r => r.Role)).ToList();
         _needCode = !Gate.HasPassed(HttpContext);
         if (!AccessGate.IsLocalUrl(ReturnUrl)) ReturnUrl = "/";
+        _message = Registered is not null
+            ? ("Your registration was received. The CEO has been notified — you can sign in once your account is approved and roles are assigned.", "ok")
+            : Error switch
+            {
+                "code" => ("That access code is not correct.", "err"),
+                "expired" => ("The sign-in page had expired. Please try again.", "warn"),
+                "invalid" => ("E-mail or password is not correct.", "err"),
+                "lockedout" => ($"Too many failed attempts — the account is locked for {AccountService.LockoutDuration.TotalMinutes:0} minutes.", "err"),
+                "pendingapproval" => ("Your account is waiting for the CEO's approval. You will be able to sign in once roles and access are assigned.", "warn"),
+                "rejected" => ("Your registration was not approved. Please contact the CEO.", "err"),
+                "deactivated" or "inactive" => ("This account is deactivated. Please contact the CEO.", "err"),
+                _ => null
+            };
     }
 }

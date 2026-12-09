@@ -1,7 +1,8 @@
-﻿@inherits LayoutComponentBase
+@inherits LayoutComponentBase
 @implements IDisposable
 @inject AuthenticationStateProvider Auth
 @inject WorkflowService Wf
+@inject AccountService Accounts
 @inject AppEvents Events
 @inject NavigationManager Nav
 
@@ -24,19 +25,30 @@ else
             <nav>
                 <NavLink href="" Match="NavLinkMatch.All">Dashboard</NavLink>
                 <NavLink href="tasks">My tasks @if (_taskCount > 0) { <span class="count @(_overdue > 0 ? "hot" : "")">@_taskCount</span> }</NavLink>
-                @if (_me.Role is Role.Ceo or Role.CommercialManager)
+                @if (CanApprove)
                 {
                     <NavLink href="approvals">Approvals @if (_approvalCount > 0) { <span class="count hot">@_approvalCount</span> }</NavLink>
                 }
                 <div class="navlabel">Business</div>
                 <NavLink href="projects">Projects</NavLink>
-                <NavLink href="customers">Customers</NavLink>
-                <NavLink href="reports">Reports</NavLink>
+                @if (Access.Can(_me, Permission.ManageCustomers) || Access.Can(_me, Permission.ViewAllProjects))
+                {
+                    <NavLink href="customers">Customers</NavLink>
+                }
+                @if (Access.Can(_me, Permission.ViewReports))
+                {
+                    <NavLink href="reports">Reports</NavLink>
+                }
+                @if (Access.Can(_me, Permission.ManageUsers))
+                {
+                    <div class="navlabel">CEO</div>
+                    <NavLink href="admin">Administration @if (_adminCount > 0) { <span class="count hot">@_adminCount</span> }</NavLink>
+                }
             </nav>
             <div class="me">
                 <div class="avatar">@_me.Initials</div>
-                <div class="who"><b>@_me.Name</b><span>@_me.Role.Humanize()</span></div>
-                <button title="Sign in as another user" @onclick="@(() => Nav.NavigateTo("/auth/logout", forceLoad: true))">Switch</button>
+                <div class="who"><a href="account"><b>@_me.Name</b></a><span title="@_me.RoleNames">@_me.RoleNames</span></div>
+                <button title="Sign out" @onclick="@(() => Nav.NavigateTo("/auth/logout", forceLoad: true))">Sign out</button>
             </div>
         </aside>
         <div class="main">
@@ -65,7 +77,8 @@ else
 @code {
     private AppUser? _me;
     private bool _loading = true;
-    private int _taskCount, _overdue, _approvalCount, _unread;
+    private int _taskCount, _overdue, _approvalCount, _unread, _adminCount;
+    private bool CanApprove => _me is not null && (Access.Can(_me, Permission.ApprovePrices) || Access.Can(_me, Permission.ApproveContractChanges));
     private string? _search;
 
     protected override async Task OnInitializedAsync()
@@ -83,7 +96,9 @@ else
         var tasks = await Wf.GetTasksAsync(_me);
         _taskCount = tasks.Count;
         _overdue = tasks.Count(t => t.IsOverdue(Wf.Today));
-        _approvalCount = _me.Role is Role.Ceo or Role.CommercialManager ? (await Wf.GetApprovalsAsync(_me, true)).Count : 0;
+        _approvalCount = CanApprove ? (await Wf.GetApprovalsAsync(_me, true)).Count(a => WorkflowService.CanDecide(_me, a)) : 0;
+        _adminCount = Access.Can(_me, Permission.ManageUsers)
+            ? (await Accounts.ListUsersAsync(UserStatus.PendingApproval)).Count + (await Wf.GetUnassignedTasksAsync()).Count : 0;
         _unread = await Wf.GetUnreadCountAsync(_me);
     }
 

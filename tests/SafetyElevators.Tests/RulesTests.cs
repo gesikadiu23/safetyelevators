@@ -15,17 +15,19 @@ public class PriceBuilderTests
     }
 
     [Theory]
-    [InlineData(25, null)]
-    [InlineData(30, null)]
-    [InlineData(22, Role.CommercialManager)]
-    [InlineData(20, Role.CommercialManager)]
-    [InlineData(18, Role.Ceo)]
-    public void Approval_levels_follow_the_margin(decimal margin, Role? expected) =>
-        Assert.Equal(expected, PriceCalculator.RequiredApprover(margin, new WorkflowSettings()));
+    [InlineData(48000, 36000)]   // 25 %
+    [InlineData(60000, 36000)]   // 40 %
+    [InlineData(40000, 36000)]   // 10 %
+    public void The_ceo_approves_every_price_whatever_the_margin(decimal selling, decimal cost) =>
+        Assert.Equal(Role.Ceo, PriceCalculator.RequiredApprover(selling, cost));
 
     [Fact]
-    public void A_margin_already_approved_needs_no_second_approval() =>
-        Assert.Null(PriceCalculator.RequiredApprover(18m, new WorkflowSettings(), alreadyApprovedMinMargin: 18m));
+    public void A_price_the_ceo_already_approved_needs_no_second_approval_on_unchanged_costs()
+    {
+        Assert.Null(PriceCalculator.RequiredApprover(44000.40m, 36000m, approvedPrice: 44000m, approvedCostBasis: 36000m, lines: 2));
+        Assert.Equal(Role.Ceo, PriceCalculator.RequiredApprover(44000m, 36500m, approvedPrice: 44000m, approvedCostBasis: 36000m));   // cost changed
+        Assert.Equal(Role.Ceo, PriceCalculator.RequiredApprover(45000m, 36000m, approvedPrice: 44000m, approvedCostBasis: 36000m));   // different price
+    }
 
     [Fact]
     public void Working_days_skip_weekends()

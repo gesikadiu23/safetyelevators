@@ -10,25 +10,30 @@ namespace SafetyElevators.Core.Data;
 /// </summary>
 public class DemoSeeder(IDbContextFactory<AppDbContext> dbf, WorkflowService wf, CustomerService customers)
 {
-    public static readonly (string Name, Role Role)[] DemoUsers =
+    /// <summary>Demo staff. Several people hold more than one role (spec 0.2.2); roles nobody holds stay visible as gaps in the
+    /// CEO panel. One registration is left waiting for CEO approval.</summary>
+    public static readonly (string Name, string Phone, Role[] Roles)[] DemoUsers =
     [
-        ("Arben Hoxha", Role.SalesAgent),
-        ("Elira Shehu", Role.SalesAgent),
-        ("Dritan Kola", Role.QuotationSpecialist),
-        ("Mira Leka", Role.CommercialManager),
-        ("Gentian Basha", Role.Ceo),
-        ("Ana Dervishi", Role.Legal),
-        ("Klevis Marku", Role.Engineer),
-        ("Besa Gjoni", Role.Finance),
-        ("Ilir Prifti", Role.Production),
+        ("Gentian Basha", "+355 69 400 0001", [Role.Ceo]),
+        ("Mira Leka", "+355 69 400 0002", [Role.SalesManager]),
+        ("Arben Hoxha", "+355 69 400 0003", [Role.SalesAgent]),
+        ("Elira Shehu", "+355 69 400 0004", [Role.SalesAgent]),
+        ("Dritan Kola", "+355 69 400 0005", [Role.QuotationSpecialist]),
+        ("Klevis Marku", "+355 69 400 0006", [Role.TechnicalManager, Role.SiteEngineer]),
+        ("Ana Dervishi", "+355 69 400 0007", [Role.LegalSpecialist]),
+        ("Besa Gjoni", "+355 69 400 0008", [Role.FinanceSpecialist]),
+        ("Ilir Prifti", "+355 69 400 0009", [Role.SupplyChainSpecialist, Role.SparePartsManager]),
     ];
+
+    public const string PendingDemoUser = "Erjon Malaj";
+
+    public static string DemoEmail(string name) => $"{name.ToLowerInvariant().Replace(' ', '.')}@safety-elevators.example";
 
     private Dictionary<string, int> _ids = [];
     private int Id(string name) => _ids[name];
     private int Sales1 => Id("Arben Hoxha");
     private int Sales2 => Id("Elira Shehu");
     private int Qs => Id("Dritan Kola");
-    private int Cm => Id("Mira Leka");
     private int Ceo => Id("Gentian Basha");
     private int Legal => Id("Ana Dervishi");
     private int Eng => Id("Klevis Marku");
@@ -36,15 +41,31 @@ public class DemoSeeder(IDbContextFactory<AppDbContext> dbf, WorkflowService wf,
     private int Prod => Id("Ilir Prifti");
     private DateOnly Today => wf.Today;
 
+    /// <summary>Creates the demo staff (active, roles assigned, no password — they sign in through the demo buttons).</summary>
     public async Task SeedUsersAsync()
     {
         await using var db = await dbf.CreateDbContextAsync();
         if (!await db.Users.AnyAsync())
         {
+            var now = DateTime.UtcNow;
             db.Users.AddRange(DemoUsers.Select(u => new AppUser
             {
-                Name = u.Name, Role = u.Role, Email = $"{u.Name.ToLowerInvariant().Replace(' ', '.')}@safety-elevators.example"
+                Name = u.Name, Email = DemoEmail(u.Name), NormalizedEmail = AccountService.NormalizeEmail(DemoEmail(u.Name)), Phone = u.Phone,
+                Status = UserStatus.Active, RegisteredAt = now, ApprovedAt = now,
+                Roles = u.Roles.Select(r => new UserRole { Role = r, AssignedAt = now, IsDefaultAssignee = r == Role.Ceo }).ToList()
             }));
+            db.Users.Add(new AppUser
+            {
+                Name = PendingDemoUser, Email = DemoEmail(PendingDemoUser), NormalizedEmail = AccountService.NormalizeEmail(DemoEmail(PendingDemoUser)),
+                Phone = "+355 69 400 0010", Status = UserStatus.PendingApproval, RegisteredAt = now
+            });
+            await db.SaveChangesAsync();
+            db.Notifications.Add(new Notification
+            {
+                Role = Role.Ceo, CreatedAt = now, IsAlert = true, Link = "/admin",
+                Title = "NEW USER REGISTRATION — APPROVAL REQUIRED",
+                Body = $"{PendingDemoUser} <{DemoEmail(PendingDemoUser)}> registered and is waiting for approval, roles and access."
+            });
             await db.SaveChangesAsync();
         }
         _ids = await db.Users.ToDictionaryAsync(u => u.Name, u => u.Id);
@@ -73,7 +94,7 @@ public class DemoSeeder(IDbContextFactory<AppDbContext> dbf, WorkflowService wf,
         var p2 = await Project(riviera, Sales2, "Riviera Residence — Block A", "Vlorë, Lungomare", 2, ProjectPhase.Construction);
         await wf.SubmitForQuotationAsync(Sales2, p2.Id, WorkingDays.Add(Today, 7));
         await wf.RegisterWithHyundaiAsync(Qs, p2.Id, new HyundaiRegistrationInput { Reference = "HDEL-Q-26-11873", SubmissionDate = Today, ExpectedResponseDate = Today.AddDays(10) });
-        var p2Full = (await wf.GetProjectAsync(p2.Id))!;
+        var p2Full = (await wf.LoadProjectAsync(p2.Id))!;
         await wf.AddDeviationAsync(Qs, p2.Id, new DeviationInput
         {
             ElevatorId = p2Full.Elevators[0].Id, Subject = "Shaft size", CustomerRequirement = "Shaft 1800 × 1800 mm",
@@ -81,14 +102,14 @@ public class DemoSeeder(IDbContextFactory<AppDbContext> dbf, WorkflowService wf,
         });
         foreach (var el in p2Full.Elevators) await wf.RequestDrawingAsync(Qs, p2.Id, el.Id, "Preliminary layout drawing");
 
-        // 3 — Quotation at 22% margin waiting for the Commercial Manager.
+        // 3 — Quotation waiting for the CEO's price approval.
         var p3 = await Project(port, Sales1, "Port View Hotel", "Durrës", 3, ProjectPhase.Tender);
         await wf.SubmitForQuotationAsync(Sales1, p3.Id, WorkingDays.Add(Today, 5));
         await wf.RegisterWithHyundaiAsync(Qs, p3.Id, new HyundaiRegistrationInput { Reference = "HDEL-Q-26-11902", SubmissionDate = Today, ExpectedResponseDate = Today.AddDays(7) });
-        await Price(p3.Id, 22m);
+        await Price(p3.Id);
         await wf.GenerateQuotationAsync(Qs, p3.Id, new QuotationTermsInput());
 
-        // 4 — Won, contract signed, client advance collected, technically verified, Hyundai advance paid → production.
+        // 4 — Won, technically verified, contract signed, client advance collected, Hyundai advance approved by the CEO and paid → production.
         var p4 = await Project(medical, Sales2, "Vlora Hospital Extension", "Vlorë", 6, ProjectPhase.Construction, hospital: true);
         var q4 = await QuoteAndSend(p4, 25m);
         await RunToProduction(p4, q4);
@@ -153,42 +174,52 @@ public class DemoSeeder(IDbContextFactory<AppDbContext> dbf, WorkflowService wf,
         return p;
     }
 
-    public async Task Price(int projectId, decimal margin)
+    /// <summary>Records Hyundai and landed costs as the Quotation Specialist (the margin is the CEO's decision).</summary>
+    public async Task Price(int projectId)
     {
-        var p = (await wf.GetProjectAsync(projectId))!;
+        var p = (await wf.LoadProjectAsync(projectId))!;
         var sheets = p.Elevators.ToDictionary(e => e.Id, e => new PriceSheet
         {
             HyundaiPrice = e.Type == ElevatorType.Hospital ? 36000m : 28000m, Freight = 1800m, Customs = 1200m, LocalTransport = 400m,
-            Installation = 4000m, TestingCertification = 600m, OtherDirectCosts = 0m, AllocatedOperatingCost = 0m, Contingency = 0m, MarginPct = margin
+            Installation = 4000m, TestingCertification = 600m, OtherDirectCosts = 0m, AllocatedOperatingCost = 0m, Contingency = 0m
         });
         await wf.SavePricingAsync(Qs, projectId, sheets);
     }
 
-    public async Task<Quotation> QuoteAndSend(Project p, decimal margin)
+    public async Task<Quotation> QuoteAndRelease(Project p, decimal margin)
     {
         await wf.SubmitForQuotationAsync(p.SalesAgentId, p.Id, WorkingDays.Add(Today, 5));
         await wf.RegisterWithHyundaiAsync(Qs, p.Id, new HyundaiRegistrationInput
         {
             Reference = $"HDEL-Q-26-{10000 + p.Id * 37}", SubmissionDate = Today, ExpectedResponseDate = Today.AddDays(7)
         });
-        var full = (await wf.GetProjectAsync(p.Id))!;
+        var full = (await wf.LoadProjectAsync(p.Id))!;
         foreach (var el in full.Elevators)
         {
             await wf.RequestDrawingAsync(Qs, p.Id, el.Id, null);
-            var d = (await wf.GetProjectAsync(p.Id))!.Drawings.Single(x => x.ElevatorId == el.Id && x.Status == DrawingStatus.Requested);
+            var d = (await wf.LoadProjectAsync(p.Id))!.Drawings.Single(x => x.ElevatorId == el.Id && x.Status == DrawingStatus.Requested);
             await wf.AdvanceDrawingAsync(Qs, d.Id, Pdf($"{el.Number}_Rev00.pdf", $"{el.Number} layout drawing Rev.00", "Hyundai preliminary layout"));
             await wf.AdvanceDrawingAsync(Qs, d.Id);
             await wf.AdvanceDrawingAsync(Qs, d.Id);
         }
-        await Price(p.Id, margin);
+        await Price(p.Id);
         var q = await wf.GenerateQuotationAsync(Qs, p.Id, new QuotationTermsInput());
         if (q.Status == QuotationStatus.PendingApproval)
         {
-            var approval = (await wf.GetProjectAsync(p.Id))!.Approvals.Single(a => a.Status == ApprovalStatus.Pending);
-            await wf.DecideAsync(approval.RequiredRole == Role.Ceo ? Ceo : Cm, approval.Id, ApprovalDecision.Approve, "OK");
+            // The CEO approves every price; a margin other than the default is a MODIFY decision.
+            var approval = (await wf.LoadProjectAsync(p.Id))!.Approvals.Single(a => a.Status == ApprovalStatus.Pending);
+            if (margin == wf.Settings.DefaultMarginPct) await wf.DecideAsync(Ceo, approval.Id, ApprovalDecision.Approve, "OK");
+            else await wf.DecideAsync(Ceo, approval.Id, ApprovalDecision.Modify, $"Margin {margin:0.##}%", margin);
+            q = (await wf.LoadProjectAsync(p.Id))!.Quotations.Single(x => x.Id == q.Id);
         }
         await wf.ReleaseQuotationAsync(Qs, q.Id);
-        await wf.SendQuotationToClientAsync(p.SalesAgentId, q.Id, "client@example.com", "Please find our quotation attached.");
+        return q;
+    }
+
+    public async Task<Quotation> QuoteAndSend(Project p, decimal margin)
+    {
+        var q = await QuoteAndRelease(p, margin);
+        await wf.MarkQuotationSentAsync(p.SalesAgentId, q.Id, new QuotationSentInput { Recipient = "client@example.com", SentOn = Today, Method = SendMethod.Email });
         return q;
     }
 
@@ -197,31 +228,24 @@ public class DemoSeeder(IDbContextFactory<AppDbContext> dbf, WorkflowService wf,
         await wf.MarkWonAsync(p.SalesAgentId, p.Id, new WonInput
         {
             FinalAgreedValue = q.TotalSellingPrice, FinalQuotationId = q.Id, PaymentTerms = "30% advance, 40% before shipment, 20% delivery, 10% installation",
-            ExpectedContractDate = Today.AddDays(7), ExpectedDelivery = Today.AddDays(120), WrittenConfirmationAttached = true,
+            ExpectedContractDate = Today.AddDays(7), ExpectedDelivery = Today.AddDays(120),
             WrittenConfirmation = Pdf("Client confirmation.pdf", "Written confirmation", $"We confirm quotation {q.Number}")
         });
 
-        // Phase 4
-        var full = (await wf.GetProjectAsync(p.Id))!;
-        foreach (var el in full.Elevators)
+        // Phase 4 — the Technical Manager confirms from the existing documentation (no site visit needed).
+        await wf.DecideTechnicalVerificationAsync(Eng, p.Id, new TechnicalVerificationInput
         {
-            await wf.RecordSiteMeasurementAsync(Eng, el.Id, new SiteMeasurementInput
-            {
-                ShaftWidthMm = el.ShaftWidthMm, ShaftDepthMm = el.ShaftDepthMm, PitDepthMm = el.PitDepthMm, OverheadMm = el.OverheadMm, TravelHeightMm = el.TravelHeightMm
-            });
-            var drawing = full.Drawings.Single(d => d.ElevatorId == el.Id && d.Status == DrawingStatus.ReadyForCustomer);
-            await wf.ApproveFinalDrawingAsync(Eng, drawing.Id);
-        }
-        await wf.UploadDocumentAsync(Eng, p.Id, DocumentCategory.SiteMeasurementReport, Pdf("Site measurement report.pdf", "Site Measurement Report", "All shafts within tolerance"));
-        await wf.MarkTechnicallyVerifiedAsync(Eng, p.Id, true, "All shafts within tolerance.");
+            Decision = TechnicalDecision.TechnicallyConfirmed, SpecificationsConfirmed = true, Comments = "Configuration matches the accepted quotation."
+        });
+        var full = (await wf.LoadProjectAsync(p.Id))!;
 
         // Phase 5
         await wf.UploadContractDraftAsync(Legal, p.Id, Pdf("Contract draft V01.pdf", "Contract Draft V01"), null);
-        full = (await wf.GetProjectAsync(p.Id))!;
+        full = (await wf.LoadProjectAsync(p.Id))!;
         await wf.SendContractVersionAsync(Legal, full.Contract!.Versions.Single().Id, "legal@example.com", "Draft contract for your review.");
         await wf.RecordContractCommentAsync(Legal, p.Id, new ContractCommentInput
         {
-            Category = ContractCommentCategory.Acceptable, Clause = "Clause 2 — Notices", ClientRequest = "Change contact person to the COO"
+            Category = ContractCommentCategory.Standard, Accept = true, Clause = "Clause 2 — Notices", ClientRequest = "Change contact person to the COO"
         });
         await wf.MarkContractAgreedAsync(Legal, p.Id, Pdf("Final contract V02.pdf", "Final Contract V02"), null);
         await wf.MarkContractSignedAsync(Legal, p.Id, new SignContractInput
@@ -230,15 +254,19 @@ public class DemoSeeder(IDbContextFactory<AppDbContext> dbf, WorkflowService wf,
             SignedContract = Pdf("Signed contract.pdf", "Signed contract")
         });
 
-        // Phase 6 — invoice and collect the advance (Gate #1), then pay the Hyundai advance (starts Phase 7).
-        full = (await wf.GetProjectAsync(p.Id))!;
+        // Phase 6 — the client's advance falls due at signing (the invoice is optional); the Hyundai advance is reviewed by Finance,
+        // approved by the CEO and paid, which activates production (Phase 7).
+        full = (await wf.LoadProjectAsync(p.Id))!;
         var advance = full.Instalments.First(i => i.IsAdvance);
         await wf.IssueInvoiceAsync(Fin, advance.Id, new InvoiceInput { InvoiceNo = $"INV-{Today.Year}-{p.Id:0000}-1", InvoiceDate = Today });
         await wf.RecordClientPaymentAsync(Fin, advance.Id, new PaymentInput { PaidOn = Today, Amount = advance.GrossAmount, Reference = "BKT-TRX-558201" });
-        full = (await wf.GetProjectAsync(p.Id))!;
+        await wf.RequestSupplierPaymentApprovalAsync(Fin, p.Id, SupplierPaymentType.Advance, "Hyundai confirmed the production slot.");
+        full = (await wf.LoadProjectAsync(p.Id))!;
+        var approval = full.Approvals.Single(a => a.Type == ApprovalType.SupplierPayment && a.Status == ApprovalStatus.Pending);
+        await wf.DecideAsync(Ceo, approval.Id, ApprovalDecision.Approve, "Client advance received — approved.");
         await wf.RecordHyundaiPaymentAsync(Fin, p.Id, SupplierPaymentType.Advance, new PaymentInput
         {
-            PaidOn = Today, Amount = wf.HyundaiAdvanceAmount(full), Reference = "SWIFT-HD-77120", Proof = Pdf("SWIFT advance.pdf", "SWIFT confirmation")
+            PaidOn = Today, Amount = approval.RequestedValue, Reference = "SWIFT-HD-77120", Proof = Pdf("SWIFT advance.pdf", "SWIFT confirmation")
         });
         await wf.AdvanceProductionAsync(Prod, p.Id, "Hyundai confirmed production slot");
     }

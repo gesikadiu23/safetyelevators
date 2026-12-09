@@ -57,7 +57,7 @@
                     </td></tr>
                 }
                 @if (d.Status != DeviationStatus.Resolved && d.CustomerDecision != CustomerDecision.Pending &&
-                     ((d.Stage == DeviationStage.Quotation && Is(Role.QuotationSpecialist)) || (d.Stage == DeviationStage.TechnicalVerification && Is(Role.Engineer))))
+                     ((d.Stage == DeviationStage.Quotation && Is(Role.QuotationSpecialist)) || (d.Stage == DeviationStage.TechnicalVerification && Is(Role.TechnicalManager, Role.SiteEngineer))))
                 {
                     <tr><td colspan="8">
                         <div class="d-flex gap-2 flex-wrap align-items-center">

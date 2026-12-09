@@ -11,7 +11,8 @@ public static class Ui
     {
         ProjectStatus.Draft => "",
         ProjectStatus.ReadyForQuotation => "blue",
-        ProjectStatus.AdditionalInfoRequested or ProjectStatus.TechnicalRevisionRequired or ProjectStatus.CommercialNegotiation => "amber",
+        ProjectStatus.AdditionalInfoRequested or ProjectStatus.TechnicalRevisionRequired or ProjectStatus.CommercialNegotiation
+            or ProjectStatus.DecisionPostponed => "amber",
         ProjectStatus.ClosedLost => "red",
         ProjectStatus.CommercialWon => "green",
         _ => "violet"
@@ -19,7 +20,7 @@ public static class Ui
 
     public static string Tone(TechnicalStatus s) => s switch
     {
-        TechnicalStatus.TechnicallyVerified => "green", TechnicalStatus.TechnicalDeviation => "amber", TechnicalStatus.NotStarted => "", _ => "blue"
+        TechnicalStatus.TechnicallyVerified => "green", TechnicalStatus.TechnicalDeviation or TechnicalStatus.SiteSurveyRequired => "amber", TechnicalStatus.NotStarted => "", _ => "blue"
     };
 
     public static string Tone(ContractStatus s) => s switch
@@ -29,7 +30,7 @@ public static class Ui
 
     public static string Tone(FinanceStatus s) => s switch
     {
-        FinanceStatus.HyundaiFullyPaid => "green", FinanceStatus.NotStarted => "", FinanceStatus.AwaitingInvoice => "amber", _ => "blue"
+        FinanceStatus.HyundaiFullyPaid => "green", FinanceStatus.NotStarted => "", FinanceStatus.AwaitingClientAdvance => "amber", _ => "blue"
     };
 
     public static string Tone(ProductionStatus s) => s switch
@@ -51,7 +52,7 @@ public static class Ui
     public static string Tone(QuotationStatus s) => s switch
     {
         QuotationStatus.Accepted or QuotationStatus.Approved => "green", QuotationStatus.Sent or QuotationStatus.Released => "blue",
-        QuotationStatus.PendingApproval => "amber", QuotationStatus.Rejected => "red", _ => ""
+        QuotationStatus.PendingApproval => "amber", QuotationStatus.ReturnedForCostRevision => "red", _ => ""
     };
 
     public static string Tone(DeviationStatus s) => s switch { DeviationStatus.Resolved => "green", DeviationStatus.SolutionProposed => "blue", _ => "amber" };
@@ -67,9 +68,9 @@ public static class Ui
         TaskType.CompleteProjectRegistration => "overview",
         TaskType.PrepareQuotation or TaskType.ProvideAdditionalInformation or TaskType.CustomerTechnicalApproval or TaskType.ReviseQuotation => "quotation",
         TaskType.SendQuotationToClient or TaskType.FollowUpClient or TaskType.RecontactClient => "client",
-        TaskType.SiteMeasurementVerification or TaskType.ResolveTechnicalDeviation => "technical",
+        TaskType.FinalTechnicalVerification or TaskType.SiteSurvey or TaskType.ResolveTechnicalDeviation => "technical",
         TaskType.PrepareContractDraft or TaskType.FollowUpContractReview or TaskType.ContinueContractNegotiation or TaskType.ObtainContractSignatures => "contract",
-        TaskType.IssueClientInvoice or TaskType.CollectClientPayment or TaskType.PayHyundaiAdvance or TaskType.PayHyundaiBalance => "finance",
+        TaskType.CollectClientPayment or TaskType.PayHyundaiAdvance or TaskType.PayHyundaiBalance => "finance",
         TaskType.MonitorProduction or TaskType.FactoryRelease => "production",
         _ => "overview"
     };
@@ -81,8 +82,8 @@ public static class Ui
     public static string D(DateTime? d) => d is { } x ? x.ToLocalTime().ToString("dd MMM yyyy") : "—";
     public static string DT(DateTime d) => d.ToLocalTime().ToString("dd MMM yyyy HH:mm");
 
-    /// <summary>Roles that may see cost build-ups and margins.</summary>
-    public static bool SeesCosts(AppUser u) => u.Role is Role.QuotationSpecialist or Role.CommercialManager or Role.Ceo or Role.Finance;
+    /// <summary>May see purchase prices, cost build-ups and margins (spec: Quotation Specialist and CEO by default).</summary>
+    public static bool SeesCosts(AppUser u) => Access.Can(u, Permission.ViewPurchaseCosts);
 }
 
 /// <summary>Base for components that run workflow actions and show their result.</summary>
@@ -96,6 +97,8 @@ public abstract class ActionBase : ComponentBase
     protected IReadOnlyList<string> Errors = [];
     protected string? Success;
     protected bool Busy;
+
+    protected bool Can(Permission p) => Access.Can(Me, p);
 
     protected virtual Task AfterSuccessAsync() => Task.CompletedTask;
 
@@ -142,7 +145,25 @@ public abstract class ProjectTabBase : ActionBase
 
     protected override Task AfterSuccessAsync() => Changed.InvokeAsync();
 
-    protected bool Is(params Role[] roles) => roles.Contains(Me.Role);
-    protected bool IsProjectSales => Me.Role is Role.CommercialManager or Role.Ceo || (Me.Role == Role.SalesAgent && P.SalesAgentId == Me.Id);
+    protected bool Is(params Role[] roles) => Me.HasAnyRole(roles);
+    protected bool IsProjectSales => Me.HasAnyRole(Role.SalesManager, Role.Ceo) || (Me.HasRole(Role.SalesAgent) && P.SalesAgentId == Me.Id);
     protected WorkTask? OpenTask(TaskType t) => P.Tasks.FirstOrDefault(x => x.Type == t && x.IsOpen);
+}
+
+public static class PermissionInfo
+{
+    public static string Label(Permission p) => p switch
+    {
+        Permission.ViewAllProjects => "View all projects (not only assigned ones)",
+        Permission.ManageCustomers => "Register customers and projects",
+        Permission.ViewPurchaseCosts => "See purchase prices, costs and margins",
+        Permission.EditPricing => "Edit the Price Builder",
+        Permission.ApprovePrices => "Approve prices, margins and counteroffers",
+        Permission.ApproveContractChanges => "Approve contract and commercial-terms changes",
+        Permission.ViewFinancials => "See receivables, supplier payments and cash position",
+        Permission.AssignTasks => "Assign unassigned tasks within own department",
+        Permission.ViewReports => "Management reports",
+        Permission.ManageUsers => "Administer users, roles and permissions (CEO only)",
+        _ => p.ToString()
+    };
 }

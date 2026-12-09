@@ -9,7 +9,7 @@
         <h1>Customers</h1>
         <div class="sub">Each company is registered once — the duplicate check runs on NIPT, name, website, email and phone.</div>
     </div>
-    @if (Me.Role is Role.SalesAgent or Role.CommercialManager or Role.Ceo)
+    @if (Access.Can(Me, Permission.ManageCustomers))
     {
         <a class="btn btn-primary" href="customers/new">Register customer</a>
     }
@@ -47,5 +47,5 @@
     private List<Customer> _list = [];
 
     protected override Task OnInitializedAsync() => LoadAsync();
-    private async Task LoadAsync() => _list = await CustomerSvc.SearchAsync(_q);
+    private async Task LoadAsync() => _list = await CustomerSvc.SearchAsync(Me, _q);
 }

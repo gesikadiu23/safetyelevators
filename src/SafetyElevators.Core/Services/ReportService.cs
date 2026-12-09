@@ -22,10 +22,13 @@ public record LossReport(
 
 public class ReportService(IDbContextFactory<AppDbContext> dbf)
 {
-    public async Task<List<PipelineRow>> PipelineAsync()
+    /// <param name="projectIds">Limit to these projects (the viewer's own); null = the whole company.</param>
+    public async Task<List<PipelineRow>> PipelineAsync(IReadOnlySet<int>? projectIds = null)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var projects = await db.Projects.AsNoTracking().Include(p => p.Quotations).ToListAsync();
+        var q = db.Projects.AsNoTracking().Include(p => p.Quotations).AsQueryable();
+        if (projectIds is not null) q = q.Where(p => projectIds.Contains(p.Id));
+        var projects = await q.ToListAsync();
         return Enum.GetValues<ProjectStatus>().Select(s =>
         {
             var inStatus = projects.Where(p => p.Status == s).ToList();
@@ -42,7 +45,7 @@ public class ReportService(IDbContextFactory<AppDbContext> dbf)
     public async Task<LossReport> LossesAsync(DateOnly? from = null, DateOnly? to = null, int? agentId = null)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var q = db.LostRecords.AsNoTracking().Join(db.Projects.Include(p => p.SalesAgent), l => l.ProjectId, p => p.Id, (l, p) => new { l, p });
+        var q = db.LostRecords.AsNoTracking().Where(l => l.ReopenedAt == null).Join(db.Projects.Include(p => p.SalesAgent), l => l.ProjectId, p => p.Id, (l, p) => new { l, p });
         var rows = (await q.ToListAsync())
             .Where(x => from is null || DateOnly.FromDateTime(x.l.RecordedAt) >= from)
             .Where(x => to is null || DateOnly.FromDateTime(x.l.RecordedAt) <= to)
@@ -68,7 +71,7 @@ public class ReportService(IDbContextFactory<AppDbContext> dbf)
     public async Task<List<AgentRow>> AgentsAsync()
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var projects = await db.Projects.AsNoTracking().Include(p => p.SalesAgent).Include(p => p.WonRecord).Include(p => p.LostRecord).ToListAsync();
+        var projects = await db.Projects.AsNoTracking().Include(p => p.SalesAgent).Include(p => p.WonRecord).Include(p => p.LostRecords).ToListAsync();
         return projects.GroupBy(p => p.SalesAgent!.Name).Select(g =>
         {
             var diffs = g.Where(p => p.LostRecord?.DifferencePct is not null).Select(p => p.LostRecord!.DifferencePct!.Value).ToList();

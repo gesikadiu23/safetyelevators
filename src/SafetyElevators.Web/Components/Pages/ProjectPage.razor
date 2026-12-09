@@ -5,7 +5,7 @@
 
 @if (_p is null)
 {
-    <div class="empty">@(_loaded ? "Project not found." : "Loading…")</div>
+    <div class="empty">@(_loaded ? "Project not found — or you are not assigned to it. Access to projects is given by the CEO." : "Loading…")</div>
     return;
 }
 
@@ -40,7 +40,7 @@
 </div>
 
 @{
-    var mine = _p.Tasks.Where(t => t.IsOpen && (t.AssignedUserId == Me.Id || (t.AssignedUserId == null && t.AssignedRole == Me.Role))).ToList();
+    var mine = _p.Tasks.Where(t => t.IsOpen && t.AssignedUserId == Me.Id).ToList();
 }
 @if (mine.Count > 0)
 {
@@ -57,7 +57,7 @@
 }
 
 <div class="tabs">
-    @foreach (var (key, label) in Tabs)
+    @foreach (var (key, label) in VisibleTabs)
     {
         <a class="@(_tab == key ? "on" : "")" href="projects/@Id?tab=@key">
             @label@if (mine.Any(t => Ui.TabFor(t.Type) == key)) { <span class="badge-dot" title="You have a task here"></span> }
@@ -72,7 +72,8 @@
     case "client": <ClientTab P="_p" Changed="ReloadAsync" /> break;
     case "technical": <TechnicalTab P="_p" Changed="ReloadAsync" /> break;
     case "contract": <ContractTab P="_p" Changed="ReloadAsync" /> break;
-    case "finance": <FinanceTab P="_p" Changed="ReloadAsync" /> break;
+    case "finance" when Access.Can(Me, Permission.ViewFinancials): <FinanceTab P="_p" Changed="ReloadAsync" /> break;
+    case "team": <TeamTab P="_p" Changed="ReloadAsync" /> break;
     case "production": <ProductionTab P="_p" Changed="ReloadAsync" /> break;
     case "history": <HistoryTab P="_p" /> break;
     default: <OverviewTab P="_p" Changed="ReloadAsync" /> break;
@@ -89,8 +90,12 @@
     private static readonly (string Key, string Label)[] Tabs =
     [
         ("overview", "Overview"), ("elevators", "Elevators & documents"), ("quotation", "Quotation"), ("client", "Client decision"),
-        ("technical", "Technical"), ("contract", "Contract"), ("finance", "Finance"), ("production", "Production"), ("history", "History")
+        ("technical", "Technical"), ("contract", "Contract"), ("finance", "Finance"), ("production", "Production"), ("team", "Team"), ("history", "History")
     ];
+
+    /// <summary>The Finance tab (receivables, supplier payments, cash position) only for users with financial access (spec 6.14).</summary>
+    private IEnumerable<(string Key, string Label)> VisibleTabs =>
+        Tabs.Where(t => t.Key != "finance" || Access.Can(Me, Permission.ViewFinancials));
 
     protected override async Task OnParametersSetAsync()
     {
@@ -100,7 +105,7 @@
 
     private async Task ReloadAsync()
     {
-        _p = await Wf.GetProjectAsync(Id);
+        _p = await Wf.GetProjectAsync(Id, Me);
         _loaded = true;
         StateHasChanged();
     }

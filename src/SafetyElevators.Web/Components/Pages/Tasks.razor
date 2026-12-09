@@ -1,5 +1,5 @@
 @page "/tasks"
-@inject WorkflowService Wf
+@inherits ActionBase
 
 <PageTitle>Tasks · Safety Elevators</PageTitle>
 
@@ -14,30 +14,112 @@
     <a class="@(_view == "mine" ? "on" : "")" href="tasks?view=mine">Mine (@_mineCount)</a>
     <a class="@(_view == "all" ? "on" : "")" href="tasks?view=all">All open</a>
     <a class="@(_view == "done" ? "on" : "")" href="tasks?view=done">Closed</a>
+    @if (_canAssign)
+    {
+        <a class="@(_view == "unassigned" ? "on" : "")" href="tasks?view=unassigned">Unassigned @if (_unassigned.Count > 0) { <span class="count hot">@_unassigned.Count</span> }</a>
+    }
 </div>
 
-<div class="card-x">
-    <TaskRows Tasks="_tasks" Today="Wf.Today" Empty="No tasks." />
-</div>
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@if (_view == "unassigned" && _canAssign)
+{
+    @* Spec 0.5: authorized managers assign operational tasks within their own teams; only the CEO transfers a task that
+       already has a responsible person. *@
+    <div class="card-x flush">
+        <p class="small muted" style="padding: 12px 16px 0">New tasks of your department that have no responsible person
+            (several people hold the role and none is the default). Assigning one also gives that person access to the project.</p>
+        @if (_unassigned.Count == 0)
+        {
+            <div class="empty">Every task of your department has a responsible person.</div>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="t">
+                    <thead><tr><th>Task</th><th>Project</th><th>Role</th><th>Due</th><th style="width: 300px">Assign to</th></tr></thead>
+                    <tbody>
+                        @foreach (var t in _unassigned)
+                        {
+                            var holders = _users.Where(u => u.IsActive && u.HasRole(t.AssignedRole)).ToList();
+                            <tr>
+                                <td>@t.Title</td>
+                                <td class="small">@t.Project?.Code · @t.Project?.Name</td>
+                                <td class="small">@t.AssignedRole.Humanize()</td>
+                                <td class="small">@Ui.D(t.DueDate)</td>
+                                <td>
+                                    @if (holders.Count == 0)
+                                    {
+                                        <span class="small text-danger">Nobody holds this role — ask the CEO.</span>
+                                    }
+                                    else
+                                    {
+                                        <div style="display:flex; gap:6px;">
+                                            <select class="form-select form-select-sm" @bind="_assign[t.Id]">
+                                                <option value="0">— person —</option>
+                                                @foreach (var u in holders) { <option value="@u.Id">@u.Name</option> }
+                                            </select>
+                                            <button class="btn btn-sm btn-primary" disabled="@(Busy || _assign.GetValueOrDefault(t.Id) == 0)" @onclick="@(() => Assign(t))">Assign</button>
+                                        </div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+}
+else
+{
+    <div class="card-x">
+        <TaskRows Tasks="_tasks" Today="Wf.Today" Empty="No tasks." />
+    </div>
+}
 
 @code {
-    [CascadingParameter] public AppUser Me { get; set; } = default!;
     [SupplyParameterFromQuery(Name = "view")] public string? View { get; set; }
     private string _view = "mine";
     private List<WorkTask> _tasks = [];
+    private List<WorkTask> _unassigned = [];
+    private List<AppUser> _users = [];
+    private readonly Dictionary<int, int> _assign = [];
     private int _mineCount;
+    private bool _canAssign;
 
-    protected override async Task OnParametersSetAsync()
+    protected override Task OnParametersSetAsync()
     {
         _view = View ?? "mine";
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
         var mine = await Wf.GetTasksAsync(Me);
         _mineCount = mine.Count;
+        _canAssign = Can(Permission.AssignTasks);
+        if (_canAssign)
+        {
+            var departments = Me.RoleList.Select(RoleCatalog.DepartmentOf).ToHashSet();
+            _unassigned = (await Wf.GetUnassignedTasksAsync())
+                .Where(t => Can(Permission.ManageUsers) || departments.Contains(RoleCatalog.DepartmentOf(t.AssignedRole))).ToList();
+            foreach (var t in _unassigned) _assign.TryAdd(t.Id, 0);
+            if (_view == "unassigned") _users = await Wf.GetUsersAsync();
+        }
         _tasks = _view switch
         {
             "all" => await Wf.GetTasksAsync(Me, onlyMine: false),
-            "done" => (await Wf.GetTasksAsync(Me, onlyMine: Me.Role is not (Role.Ceo or Role.CommercialManager), includeClosed: true))
+            "done" => (await Wf.GetTasksAsync(Me, onlyMine: !Can(Permission.ViewAllProjects), includeClosed: true))
                 .Where(t => !t.IsOpen).OrderByDescending(t => t.CompletedAt).Take(200).ToList(),
+            "unassigned" => [],
             _ => mine
         };
     }
+
+    private Task Assign(WorkTask t) => Run(async () =>
+    {
+        await Wf.TransferTaskAsync(Me.Id, t.Id, _assign[t.Id], null);
+        await LoadAsync();
+    }, "Task assigned.");
 }

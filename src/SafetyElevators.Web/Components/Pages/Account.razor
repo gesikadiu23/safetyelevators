@@ -1,0 +1,58 @@
+@page "/account"
+@inherits ActionBase
+@inject AccountService Accounts
+
+<PageTitle>My account · Safety Elevators</PageTitle>
+
+<div class="page-head">
+    <div>
+        <div class="eyebrow">My account</div>
+        <h1>@Me.Name</h1>
+        <div class="sub">@Me.Email · @Me.Phone</div>
+    </div>
+</div>
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+<div class="grid g2">
+    <div class="card-x">
+        <h2>Roles &amp; access</h2>
+        <p class="small muted">Roles and permissions are assigned by the CEO. You see only the projects you are responsible for
+            or have a task on@(Access.Can(Me, Permission.ViewAllProjects) ? " — your access includes every project" : "").</p>
+        <div class="tracks" style="margin-bottom: 12px;">
+            @foreach (var r in Me.RoleList)
+            {
+                <Pill Text="@r.Humanize()" Tone="blue" />
+            }
+        </div>
+        <ul class="checklist">
+            @foreach (var p in Access.PermissionsOf(Me).OrderBy(p => p))
+            {
+                <li class="ok">@PermissionInfo.Label(p)</li>
+            }
+            @if (Access.PermissionsOf(Me).Count == 0)
+            {
+                <li class="muted">No extra permissions — only your own tasks and projects.</li>
+            }
+        </ul>
+    </div>
+    <div class="card-x">
+        <h2>Change password</h2>
+        <label class="f">Current password</label>
+        <input type="password" class="form-control" @bind="_current" autocomplete="current-password" />
+        <label class="f mt-2">New password</label>
+        <input type="password" class="form-control" @bind="_next" autocomplete="new-password" />
+        <div class="small muted mt-1">At least @AccountService.MinPasswordLength characters, with letters and at least one digit or symbol. Other sessions are signed out.</div>
+        <div class="btn-row"><button class="btn btn-primary" disabled="@Busy" @onclick="Change">Change password</button></div>
+    </div>
+</div>
+
+@code {
+    private string? _current, _next;
+
+    private Task Change() => Run(async () =>
+    {
+        await Accounts.ChangeOwnPasswordAsync(Me.Id, _current ?? "", _next ?? "");
+        _current = _next = null;
+    }, "Password changed.");
+}

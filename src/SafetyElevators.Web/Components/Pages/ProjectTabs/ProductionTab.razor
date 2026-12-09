@@ -13,7 +13,7 @@
         ProductionStatus.Shipped, ProductionStatus.Delivered, ProductionStatus.Installed };
     var idx = Array.IndexOf(steps, P.ProductionStatus);
     var hasNext = WorkflowService.NextProductionStep.TryGetValue(P.ProductionStatus, out var next);
-    var canAct = Is(Role.Production) || (Is(Role.Finance) && next == ProductionStatus.BalancePaymentRequested);
+    var canAct = Is(Role.SupplyChainSpecialist) || (Is(Role.FinanceSpecialist) && next == ProductionStatus.BalancePaymentRequested);
     var blocked = next == ProductionStatus.ReadyForShipment && P.FinanceStatus != FinanceStatus.HyundaiFullyPaid;
     var daysLeft = P.ExpectedProductionCompletion is { } exp ? exp.DayNumber - Wf.Today.DayNumber : (int?)null;
 }
@@ -59,7 +59,7 @@
     </div>
 }
 
-@if (Is(Role.Production) && P.ProductionStatus is ProductionStatus.ProductionStarted or ProductionStatus.InProduction)
+@if (Is(Role.SupplyChainSpecialist) && P.ProductionStatus is ProductionStatus.ProductionStarted or ProductionStatus.InProduction)
 {
     <div class="card-x">
         <h3>Hyundai changed the completion date?</h3>

@@ -5,7 +5,30 @@ public class AppUser
     public int Id { get; set; }
     public string Name { get; set; } = "";
     public string Email { get; set; } = "";
-    public Role Role { get; set; }
+    public string NormalizedEmail { get; set; } = "";
+    public string Phone { get; set; } = "";
+    public UserStatus Status { get; set; } = UserStatus.PendingApproval;
+
+    public string? PasswordHash { get; set; }
+    /// <summary>Changes whenever access is revoked or the password changes; sessions carrying an old stamp are signed out.</summary>
+    public string SecurityStamp { get; set; } = Guid.NewGuid().ToString("N");
+    public int FailedSignInCount { get; set; }
+    public DateTime? LockoutEnd { get; set; }
+
+    public DateTime RegisteredAt { get; set; }
+    public DateTime? ApprovedAt { get; set; }
+    public int? ApprovedById { get; set; }
+    public DateTime? DeactivatedAt { get; set; }
+    public DateTime? LastSignInAt { get; set; }
+
+    public List<UserRole> Roles { get; set; } = [];
+    public List<UserPermission> PermissionOverrides { get; set; } = [];
+
+    public bool IsActive => Status == UserStatus.Active;
+    public bool HasRole(Role role) => Roles.Any(r => r.Role == role);
+    public bool HasAnyRole(params Role[] roles) => Roles.Any(r => roles.Contains(r.Role));
+    public IEnumerable<Role> RoleList => Roles.Select(r => r.Role).OrderBy(r => r);
+    public string RoleNames => Roles.Count == 0 ? "No role" : string.Join(", ", RoleList.Select(RoleCatalog.Name));
     public string Initials => string.Concat(Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(p => p[0])).ToUpperInvariant();
 }
 
@@ -70,8 +93,9 @@ public class Project
     public AppUser? HyundaiRegisteredBy { get; set; }
     public DateOnly? HyundaiExpectedResponseDate { get; set; }
 
-    /// <summary>Minimum margin an approver has already accepted for this negotiation round.</summary>
-    public decimal? ApprovedMinMarginPct { get; set; }
+    /// <summary>Total cost on which the CEO approved <see cref="RevisionTargetPrice"/> (an approved counteroffer). A revision at that
+    /// price on the same costs needs no second approval; any cost change does.</summary>
+    public decimal? ApprovedCostBasis { get; set; }
     /// <summary>Target selling price agreed in an approved counteroffer, for the next revision.</summary>
     public decimal? RevisionTargetPrice { get; set; }
 
@@ -80,6 +104,8 @@ public class Project
     public AppUser? VerifiedByEngineer { get; set; }
     public DateOnly? VerificationDate { get; set; }
     public string? VerificationNotes { get; set; }
+    /// <summary>The verified technical configuration (accepted quotation, elevators, drawing revisions) kept as the reference for the contract and production.</summary>
+    public string? VerificationSnapshot { get; set; }
 
     // Phase 6 / 7
     public decimal? HyundaiPoValue { get; set; }
@@ -102,11 +128,16 @@ public class Project
     public List<Counteroffer> Counteroffers { get; set; } = [];
     public List<ApprovalRequest> Approvals { get; set; } = [];
     public List<OutboundMessage> Messages { get; set; } = [];
-    public LostRecord? LostRecord { get; set; }
+    /// <summary>All loss records, including ones archived when the opportunity was reopened (nothing is deleted).</summary>
+    public List<LostRecord> LostRecords { get; set; } = [];
+    /// <summary>The current loss record, if the project is closed lost.</summary>
+    public LostRecord? LostRecord => LostRecords.Where(l => l.ReopenedAt == null).OrderByDescending(l => l.RecordedAt).FirstOrDefault();
     public WonRecord? WonRecord { get; set; }
     public Contract? Contract { get; set; }
     public List<ClientInstalment> Instalments { get; set; } = [];
     public List<SupplierPayment> SupplierPayments { get; set; } = [];
+    /// <summary>Who is responsible for the project per role — the basis of project access (spec 0.2.3).</summary>
+    public List<ProjectMember> Members { get; set; } = [];
 
     public bool IsClosed => Status is ProjectStatus.ClosedLost;
     public bool IsWon => Status is ProjectStatus.CommercialWon;
@@ -252,6 +283,8 @@ public class ProjectEvent
     public string? Details { get; set; }
     public string? FromStatus { get; set; }
     public string? ToStatus { get; set; }
+    /// <summary>Mentions purchase costs or margins — only shown to users allowed to see them.</summary>
+    public bool Confidential { get; set; }
 }
 
 public class Notification
@@ -275,7 +308,7 @@ public class NotificationRead
     public DateTime ReadAt { get; set; }
 }
 
-/// <summary>Messages "sent through the system" (quotations, contracts). Logged as an outbox.</summary>
+/// <summary>Quotations and contracts recorded as sent to the client: recipient, date and method (spec v2 ch 3 MARK AS SENT).</summary>
 public class OutboundMessage
 {
     public int Id { get; set; }
@@ -284,6 +317,7 @@ public class OutboundMessage
     public string Subject { get; set; } = "";
     public string Body { get; set; } = "";
     public string Attachments { get; set; } = "";
+    public SendMethod Method { get; set; }
     public int SentById { get; set; }
     public AppUser? SentBy { get; set; }
     public DateTime SentAt { get; set; }

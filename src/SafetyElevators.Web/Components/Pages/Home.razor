@@ -1,4 +1,4 @@
-﻿@page "/"
+@page "/"
 @inject WorkflowService Wf
 @inject ReportService Reports
 
@@ -6,11 +6,11 @@
 
 <div class="page-head">
     <div>
-        <div class="eyebrow">@Me.Role.Humanize()</div>
+        <div class="eyebrow">@Me.RoleNames</div>
         <h1>Good @(DateTime.Now.Hour < 12 ? "morning" : DateTime.Now.Hour < 18 ? "afternoon" : "evening"), @Me.Name.Split(' ')[0]</h1>
         <div class="sub">@Wf.Today.ToString("dddd, dd MMMM yyyy")</div>
     </div>
-    @if (Me.Role is Role.SalesAgent or Role.CommercialManager or Role.Ceo)
+    @if (Access.Can(Me, Permission.ManageCustomers))
     {
         <div class="btn-row" style="margin:0">
             <a class="btn btn-outline-secondary" href="customers/new">Register customer</a>
@@ -22,7 +22,7 @@
 <div class="grid g4" style="margin-bottom: 16px;">
     <div class="kpi"><div class="l">My open tasks</div><div class="v">@_tasks.Count</div></div>
     <div class="kpi @(_overdue > 0 ? "bad" : "")"><div class="l">Overdue</div><div class="v">@_overdue</div></div>
-    @if (Me.Role is Role.Ceo or Role.CommercialManager)
+    @if (_canApprove)
     {
         <div class="kpi @(_approvals > 0 ? "bad" : "")"><div class="l">Approvals waiting</div><div class="v">@_approvals</div></div>
     }
@@ -92,13 +92,16 @@
     private List<PipelineRow> _pipeline = [];
     private List<(Notification N, bool Read)> _notes = [];
     private int _overdue, _approvals, _active;
+    private bool _canApprove;
 
     protected override async Task OnInitializedAsync()
     {
         _tasks = await Wf.GetTasksAsync(Me);
         _overdue = _tasks.Count(t => t.IsOverdue(Wf.Today));
-        _approvals = Me.Role is Role.Ceo or Role.CommercialManager ? (await Wf.GetApprovalsAsync(Me, true)).Count : 0;
-        _pipeline = await Reports.PipelineAsync();
+        _canApprove = Access.Can(Me, Permission.ApprovePrices) || Access.Can(Me, Permission.ApproveContractChanges);
+        _approvals = _canApprove ? (await Wf.GetApprovalsAsync(Me, true)).Count(a => WorkflowService.CanDecide(Me, a)) : 0;
+        // Company-wide pipeline only for users who see every project; everyone else sees their own projects.
+        _pipeline = await Reports.PipelineAsync(await Wf.AccessibleProjectsAsync(Me));
         _active = _pipeline.Where(r => r.Status is not (ProjectStatus.ClosedLost)).Sum(r => r.Count);
         _notes = await Wf.GetNotificationsAsync(Me, 8);
     }

@@ -8,10 +8,9 @@ public class WorkflowSettings
     public string CountryCode { get; set; } = "AL";
     public string QuotationPrefix { get; set; } = "SE";
 
-    /// <summary>Margins at or above this need no approval.</summary>
-    public decimal StandardMinMarginPct { get; set; } = 25m;
-    /// <summary>Margins at or above this (but below standard) need the Commercial Manager; below it the CEO.</summary>
-    public decimal CommercialManagerMinMarginPct { get; set; } = 20m;
+    /// <summary>Default margin the system applies to new cost calculations (spec v2 ch 2: set by the CEO). The Quotation Specialist
+    /// records costs only; the CEO approves every price and may modify the margin.</summary>
+    public decimal DefaultMarginPct { get; set; } = 25m;
 
     public int QuotationPrepWorkingDays { get; set; } = 5;
     public int FollowUpWorkingDays { get; set; } = 3;
@@ -19,8 +18,7 @@ public class WorkflowSettings
     public int ApprovalWorkingDays { get; set; } = 2;
     public int ContractDraftWorkingDays { get; set; } = 5;
     public int ContractReviewFollowUpWorkingDays { get; set; } = 5;
-    public int SiteVerificationWorkingDays { get; set; } = 10;
-    public int InvoiceWorkingDays { get; set; } = 2;
+    public int TechnicalVerificationWorkingDays { get; set; } = 5;
 
     public decimal DefaultVatRatePct { get; set; } = 20m;
     public decimal HyundaiAdvancePct { get; set; } = 30m;
@@ -30,7 +28,6 @@ public class WorkflowSettings
     public int OverdueEscalationDays { get; set; } = 15;
 
     /// <summary>Treat "Technically Verified" as a gate before the Hyundai advance (production order).</summary>
-    public bool RequireTechnicalVerificationBeforeHyundaiAdvance { get; set; } = true;
 }
 
 public class WorkflowException(string message, IReadOnlyList<string>? errors = null) : Exception(message)
@@ -82,11 +79,15 @@ public static class PriceCalculator
     public static decimal MarginForTarget(decimal cost, decimal targetPrice) => MarginPct(cost, targetPrice);
 
     /// <summary>Who must approve a given margin: null when no approval is needed.</summary>
-    public static Role? RequiredApprover(decimal marginPct, WorkflowSettings s, decimal? alreadyApprovedMinMargin = null)
+    /// <summary>
+    /// Spec v2 ch 2–3: the CEO approves every price. The only exception is a revision at a price the CEO has already approved
+    /// (an approved counteroffer) on unchanged costs — any cost change needs a new approval.
+    /// </summary>
+    public static Role? RequiredApprover(decimal sellingPrice, decimal totalCost, decimal? approvedPrice = null, decimal? approvedCostBasis = null, int lines = 1)
     {
-        if (marginPct >= s.StandardMinMarginPct) return null;
-        if (alreadyApprovedMinMargin is { } approved && marginPct >= approved - 0.005m) return null;
-        return marginPct >= s.CommercialManagerMinMarginPct ? Role.CommercialManager : Role.Ceo;
+        var preApproved = approvedPrice is { } price && approvedCostBasis is { } basis
+                          && Math.Abs(sellingPrice - price) <= Math.Max(1, lines) && Math.Abs(totalCost - basis) <= 0.5m;
+        return preApproved ? null : Role.Ceo;
     }
 }
 
@@ -104,7 +105,7 @@ public static class Labels
     };
 
     /// <summary>"QuotationRequested" → "Quotation requested".</summary>
-    public static string Humanize<T>(this T value) where T : struct, Enum => Humanize(value.ToString());
+    public static string Humanize<T>(this T value) where T : struct, Enum => value is Role r ? RoleCatalog.Name(r) : Humanize(value.ToString());
 
     public static string Humanize(string name)
     {

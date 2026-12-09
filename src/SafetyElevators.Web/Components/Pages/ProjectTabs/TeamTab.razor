@@ -1,0 +1,151 @@
+@inherits ProjectTabBase
+
+@*
+    Spec 0.2.3 / 0.6 / 0.8: who is responsible for this project in each role, and who owns each open task.
+    Users with the same role do not automatically see the same projects — being responsible (or owning a task) is what
+    gives access. Only the CEO assigns and transfers responsibilities.
+*@
+
+<Feedback Error="@Error" Errors="Errors" Success="@Success" />
+
+@{
+    var ceo = Can(Permission.ManageUsers);
+    var open = P.Tasks.Where(t => t.IsOpen).OrderBy(t => t.DueDate ?? DateOnly.MaxValue).ToList();
+}
+
+<div class="grid" style="grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);">
+    <div class="card-x flush">
+        <div class="card-head" style="padding: 16px 16px 0;">
+            <h2>Responsible people</h2>
+            <span class="small muted">Access to this project follows these assignments</span>
+        </div>
+        <div class="table-wrap">
+            <table class="t">
+                <thead><tr><th>Role</th><th>Responsible</th><th>Since</th>@if (ceo) { <th></th> }</tr></thead>
+                <tbody>
+                    <tr>
+                        <td>Sales Agent (project owner)</td>
+                        <td><b>@P.SalesAgent?.Name</b></td>
+                        <td class="small muted">—</td>
+                        @if (ceo) { <td></td> }
+                    </tr>
+                    @foreach (var m in P.Members.Where(m => !(m.Role == Role.SalesAgent && m.UserId == P.SalesAgentId)))
+                    {
+                        <tr>
+                            <td>@m.Role.Humanize()</td>
+                            <td><b>@m.User?.Name</b>@if (m.User is { IsActive: false }) { <span class="small text-danger"> · inactive</span> }</td>
+                            <td class="small muted">@Ui.D(m.AssignedAt)</td>
+                            @if (ceo)
+                            {
+                                <td class="text-end"><button class="btn btn-sm btn-outline-secondary" disabled="@Busy" @onclick="@(() => End(m))">End</button></td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    @if (ceo)
+    {
+        <div class="card-x action">
+            <h2>Assign or transfer a responsibility</h2>
+            <p class="small muted">The person becomes responsible for the role on this project; open tasks of that role move to them.
+                For the Sales Agent role this transfers the project.</p>
+            <div class="form-grid">
+                <div>
+                    <label class="f">Role<span class="req">*</span></label>
+                    <select class="form-select" @bind="_role" @bind:after="() => _userId = 0">
+                        @foreach (var r in RoleCatalog.Roles)
+                        {
+                            <option value="@r.Role">@r.Name</option>
+                        }
+                    </select>
+                </div>
+                <div>
+                    <label class="f">Person<span class="req">*</span></label>
+                    <select class="form-select" @bind="_userId">
+                        <option value="0">— select —</option>
+                        @foreach (var u in _users.Where(u => u.HasRole(_role)))
+                        {
+                            <option value="@u.Id">@u.Name</option>
+                        }
+                    </select>
+                    @if (!_users.Any(u => u.HasRole(_role)))
+                    {
+                        <div class="small text-danger mt-1">Nobody holds this role yet — assign it in Administration first.</div>
+                    }
+                </div>
+                <div class="wide"><label class="f">Reason</label><input class="form-control" @bind="_reason" placeholder="Optional — kept in the history" /></div>
+            </div>
+            <div class="btn-row"><button class="btn btn-primary" disabled="@(Busy || _userId == 0)" @onclick="Assign">Assign</button></div>
+        </div>
+    }
+</div>
+
+<div class="card-x flush">
+    <div class="card-head" style="padding: 16px 16px 0;"><h2>Open tasks</h2></div>
+    @if (open.Count == 0)
+    {
+        <div class="empty">No open tasks on this project.</div>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="t">
+                <thead><tr><th>Task</th><th>Role</th><th>Responsible</th><th>Due</th>@if (ceo) { <th style="width: 280px">Transfer to</th> }</tr></thead>
+                <tbody>
+                    @foreach (var t in open)
+                    {
+                        <tr>
+                            <td><a href="@Ui.TaskLink(t)">@t.Title</a></td>
+                            <td class="small">@t.AssignedRole.Humanize()</td>
+                            <td>@if (t.AssignedUser is not null) { @t.AssignedUser.Name } else { <span class="text-danger fw-semibold">UNASSIGNED</span> }</td>
+                            <td class="small @(t.IsOverdue(Wf.Today) ? "text-danger" : "")">@Ui.D(t.DueDate)</td>
+                            @if (ceo)
+                            {
+                                <td>
+                                    <div style="display:flex; gap:6px;">
+                                        <select class="form-select form-select-sm" @bind="_transfer[t.Id]">
+                                            <option value="0">— person —</option>
+                                            @foreach (var u in _users.Where(u => u.HasRole(t.AssignedRole) && u.Id != t.AssignedUserId))
+                                            {
+                                                <option value="@u.Id">@u.Name</option>
+                                            }
+                                        </select>
+                                        <button class="btn btn-sm btn-outline-primary" disabled="@(Busy || _transfer.GetValueOrDefault(t.Id) == 0)" @onclick="@(() => Transfer(t))">Move</button>
+                                    </div>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    private List<AppUser> _users = [];
+    private Role _role = Role.SalesAgent;
+    private int _userId;
+    private string? _reason;
+    private readonly Dictionary<int, int> _transfer = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _users = (await Wf.GetUsersAsync()).Where(u => u.IsActive).ToList();
+        foreach (var t in P.Tasks.Where(t => t.IsOpen)) _transfer.TryAdd(t.Id, 0);
+    }
+
+    private Task Assign() => Run(async () =>
+    {
+        await Wf.SetProjectResponsibleAsync(Me.Id, P.Id, _role, _userId, _reason);
+        _userId = 0;
+        _reason = null;
+    }, "Responsibility updated.");
+
+    private Task End(ProjectMember m) => Run(() => Wf.EndProjectResponsibilityAsync(Me.Id, m.Id), $"{m.User?.Name} is no longer responsible as {m.Role.Humanize()}.");
+
+    private Task Transfer(WorkTask t) => Run(() => Wf.TransferTaskAsync(Me.Id, t.Id, _transfer[t.Id], null), "Task transferred.");
+}

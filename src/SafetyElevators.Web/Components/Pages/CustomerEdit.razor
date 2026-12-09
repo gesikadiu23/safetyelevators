@@ -55,7 +55,7 @@
         </div>
         <div>
             <label class="f">Responsible Sales Agent<span class="req">*</span></label>
-            <select class="form-select" @bind="_c.ResponsibleAgentId">
+            <select class="form-select" @bind="_c.ResponsibleAgentId" disabled="@(!Access.Can(Me, Permission.ViewAllProjects))">
                 <option value="0">— select —</option>
                 @foreach (var a in _agents) { <option value="@a.Id">@a.Name</option> }
             </select>
@@ -77,11 +77,11 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _agents = (await Wf.GetUsersAsync()).Where(u => u.Role == Role.SalesAgent).ToList();
+        _agents = await Wf.GetUsersWithRoleAsync(Role.SalesAgent);
         if (Id is { } id)
-            _c = await Customers.GetAsync(id) ?? new Customer();
-        else if (Me.Role == Role.SalesAgent)
-            _c.ResponsibleAgentId = Me.Id;
+            _c = await Customers.GetAsync(id, Me) ?? new Customer();
+        else if (!Access.Can(Me, Permission.ViewAllProjects))
+            _c.ResponsibleAgentId = Me.Id;   // spec 1.3: the registering agent is responsible automatically
     }
 
     private async Task CheckAsync()

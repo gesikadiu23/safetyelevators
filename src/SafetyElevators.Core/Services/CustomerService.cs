@@ -110,6 +110,10 @@ public partial class CustomerService(IDbContextFactory<AppDbContext> dbf, TimePr
             throw new DuplicateCustomerException(dups);
 
         await using var db = await dbf.CreateDbContextAsync();
+        var actor = await ActorAsync(db, actorId);
+        // Spec 1.3: the responsible Sales Agent is the person registering; only a Sales Manager / CEO may register for someone else.
+        if (!Access.Can(actor, Permission.ViewAllProjects)) input.ResponsibleAgentId = actorId;
+        else await RequireAgentAsync(db, input.ResponsibleAgentId);
         var c = new Customer();
         Copy(input, c);
         c.CreatedAt = clock.GetUtcNow().UtcDateTime;
@@ -135,9 +139,29 @@ public partial class CustomerService(IDbContextFactory<AppDbContext> dbf, TimePr
         if (dups.Any(d => d.Strength == DuplicateStrength.Certain)) throw new DuplicateCustomerException(dups);
 
         await using var db = await dbf.CreateDbContextAsync();
+        var actor = await ActorAsync(db, actorId);
         var c = await db.Customers.FindAsync(input.Id) ?? throw new WorkflowException("Customer not found.");
+        if (!Access.Can(actor, Permission.ViewAllProjects))
+        {
+            if (c.ResponsibleAgentId != actorId) throw new WorkflowException("Only the customer's responsible Sales Agent can change it.");
+            input.ResponsibleAgentId = c.ResponsibleAgentId;   // transferring customers is a CEO / Sales Manager decision
+        }
+        else if (input.ResponsibleAgentId != c.ResponsibleAgentId) await RequireAgentAsync(db, input.ResponsibleAgentId);
         Copy(input, c);
         await db.SaveChangesAsync();
+    }
+
+    private static async Task<AppUser> ActorAsync(AppDbContext db, int actorId)
+    {
+        var u = await db.Users.FindAsync(actorId) ?? throw new WorkflowException("Unknown user.");
+        if (!Access.Can(u, Permission.ManageCustomers)) throw new WorkflowException("You are not authorized to register or change customers.");
+        return u;
+    }
+
+    private static async Task RequireAgentAsync(AppDbContext db, int userId)
+    {
+        if (!await db.Users.AnyAsync(u => u.Id == userId && u.Status == UserStatus.Active && u.Roles.Any(r => r.Role == Role.SalesAgent)))
+            throw new WorkflowException("The responsible person must be an active Sales Agent.");
     }
 
     private static void Copy(Customer from, Customer to)
@@ -157,23 +181,33 @@ public partial class CustomerService(IDbContextFactory<AppDbContext> dbf, TimePr
         to.NormalizedRegistrationNo = NormalizeRegistration(to.RegistrationNo);
     }
 
-    public async Task<List<Customer>> SearchAsync(string? term)
+    /// <summary>Customers the viewer may see: all for Sales Manager / CEO, otherwise their own and those of projects they work on.</summary>
+    public async Task<List<Customer>> SearchAsync(AppUser viewer, string? term)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var q = db.Customers.Include(c => c.ResponsibleAgent).Include(c => c.Projects).AsQueryable();
+        var ids = (await AccessScope.ForAsync(db, viewer)).Projects;
+        var q = db.Customers.AsNoTracking().Include(c => c.ResponsibleAgent).Include(c => c.Projects).AsQueryable();
+        if (ids is not null) q = q.Where(c => c.ResponsibleAgentId == viewer.Id || c.Projects.Any(p => ids.Contains(p.Id)));
         if (!string.IsNullOrWhiteSpace(term))
         {
             var t = term.Trim().ToLower();
             q = q.Where(c => c.CompanyName.ToLower().Contains(t) || c.RegistrationNo.ToLower().Contains(t) || c.ContactPerson.ToLower().Contains(t));
         }
-        return await q.OrderBy(c => c.CompanyName).ToListAsync();
+        var list = await q.OrderBy(c => c.CompanyName).ToListAsync();
+        if (ids is not null) foreach (var c in list) c.Projects = c.Projects.Where(p => ids.Contains(p.Id)).ToList();
+        return list;
     }
 
-    public async Task<Customer?> GetAsync(int id)
+    public async Task<Customer?> GetAsync(int id, AppUser viewer)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        return await db.Customers.Include(c => c.ResponsibleAgent).Include(c => c.Projects).ThenInclude(p => p.SalesAgent)
+        var ids = (await AccessScope.ForAsync(db, viewer)).Projects;
+        var c = await db.Customers.AsNoTracking().Include(c => c.ResponsibleAgent).Include(c => c.Projects).ThenInclude(p => p.SalesAgent)
             .FirstOrDefaultAsync(c => c.Id == id);
+        if (c is null || ids is null) return c;
+        if (c.ResponsibleAgentId != viewer.Id && !c.Projects.Any(p => ids.Contains(p.Id))) return null;
+        c.Projects = c.Projects.Where(p => ids.Contains(p.Id) || c.ResponsibleAgentId == viewer.Id).ToList();
+        return c;
     }
 
     [GeneratedRegex("[^a-z0-9A-Z]+")] private static partial Regex NonAlnum();

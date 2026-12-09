@@ -1,6 +1,7 @@
 @page "/quotations/{Id:int}/print"
 @layout EmptyLayout
 @inject WorkflowService Wf
+@inject AuthenticationStateProvider Auth
 
 <PageTitle>@(_q?.Number ?? "Quotation")</PageTitle>
 
@@ -25,7 +26,7 @@
             <div class="eyebrow">Quotation</div>
             <div class="mono" style="font-size:1.1rem; font-weight:700">@_q.Number</div>
             <div class="small">Date: @Ui.D(_q.CreatedAt) · Valid @_q.ValidityDays days</div>
-            @if (_q.Status is QuotationStatus.Draft or QuotationStatus.PendingApproval or QuotationStatus.Rejected)
+            @if (_q.Status is QuotationStatus.Draft or QuotationStatus.PendingApproval or QuotationStatus.ReturnedForCostRevision)
             {
                 <div class="small text-danger fw-bold">DRAFT — NOT APPROVED</div>
             }
@@ -123,7 +124,8 @@
     protected override async Task OnParametersSetAsync()
     {
         if (await Wf.GetQuotationProjectIdAsync(Id) is not { } projectId) return;
-        _p = await Wf.GetProjectAsync(projectId);
+        if (await Auth.CurrentUserAsync(Wf) is not { IsActive: true } me) return;
+        _p = await Wf.GetProjectAsync(projectId, me);
         _q = _p?.Quotations.FirstOrDefault(q => q.Id == Id);
         if (_q is not null) _q.Lines = _q.Lines.OrderBy(l => l.ElevatorNumber).ToList();
     }

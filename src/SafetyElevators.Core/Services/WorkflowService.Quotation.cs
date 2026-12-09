@@ -85,15 +85,15 @@ public partial class WorkflowService
     public async Task<Deviation> AddDeviationAsync(int actorId, int projectId, DeviationInput input)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.QuotationSpecialist, Role.Engineer);
+        var actor = await ActorAsync(db, actorId, [Role.QuotationSpecialist, .. TechnicalRoles]);
         var p = await ProjectAsync(db, projectId);
         var technical = p.IsWon;
         if (technical)
-            Require(p.TechnicalStatus is TechnicalStatus.SiteVerification or TechnicalStatus.TechnicalDeviation,
+            Require(p.TechnicalStatus is TechnicalStatus.VerificationPending or TechnicalStatus.TechnicalDeviation,
                 "Technical verification is already closed.");
         else
         {
-            Require(actor.Role == Role.QuotationSpecialist, "During quotation, deviations are recorded by the Quotation Specialist.");
+            Require(actor.HasRole(Role.QuotationSpecialist), "During quotation, deviations are recorded by the Quotation Specialist.");
             RequireStatus(p, ProjectStatus.QuotationRequested, ProjectStatus.SubmittedToHyundai, ProjectStatus.TechnicalRevisionRequired,
                 ProjectStatus.CommercialNegotiation);
         }
@@ -171,7 +171,7 @@ public partial class WorkflowService
         }
         await CompleteTasksAsync(db, p, actor, $"Customer: {decision.Humanize()}", dev.Id, TaskType.CustomerTechnicalApproval);
         Log(db, p, actor, $"Customer technical decision: {decision.Humanize()}", $"{dev.Subject}. {notes}");
-        var owner = dev.Stage == DeviationStage.Quotation ? Role.QuotationSpecialist : Role.Engineer;
+        var owner = dev.Stage == DeviationStage.Quotation ? Role.QuotationSpecialist : Role.TechnicalManager;
         Notify(db, p, null, owner, $"Customer decision: {decision.Humanize()}", $"{p.Code} · {dev.Subject}. {notes}");
         await db.SaveChangesAsync();
     }
@@ -187,21 +187,21 @@ public partial class WorkflowService
         Require(!string.IsNullOrWhiteSpace(hyundaiSolution), "Describe the Hyundai solution.");
         dev.HyundaiProposedSolution = hyundaiSolution.Trim();
         dev.Status = DeviationStatus.SolutionProposed;
-        await CompleteTasksAsync(db, p, actor, "Hyundai solution recorded — returned to Engineer", dev.Id, TaskType.ResolveTechnicalDeviation);
+        await CompleteTasksAsync(db, p, actor, "Hyundai solution recorded — returned to the Technical Manager", dev.Id, TaskType.ResolveTechnicalDeviation);
         Log(db, p, actor, "Deviation solution proposed", $"{dev.Subject}: {dev.HyundaiProposedSolution}");
-        Notify(db, p, null, Role.Engineer, "Deviation returned for re-verification", $"{p.Code} · {dev.Subject}: {dev.HyundaiProposedSolution}");
+        Notify(db, p, null, Role.TechnicalManager, "Deviation returned for re-verification", $"{p.Code} · {dev.Subject}: {dev.HyundaiProposedSolution}");
         await db.SaveChangesAsync();
     }
 
     public async Task ResolveDeviationAsync(int actorId, int deviationId, string resolution)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var actor = await ActorAsync(db, actorId, Role.QuotationSpecialist, Role.Engineer);
+        var actor = await ActorAsync(db, actorId, [Role.QuotationSpecialist, .. TechnicalRoles]);
         var dev = await db.Deviations.FindAsync(deviationId) ?? throw new WorkflowException("Deviation not found.");
         var p = await ProjectAsync(db, dev.ProjectId);
         Require(dev.Status != DeviationStatus.Resolved, "Already resolved.");
-        Require(dev.Stage == DeviationStage.Quotation ? actor.Role == Role.QuotationSpecialist : actor.Role == Role.Engineer,
-            dev.Stage == DeviationStage.Quotation ? "Quotation deviations are resolved by the Quotation Specialist." : "Technical deviations are closed by the Engineer after re-verification.");
+        Require(dev.Stage == DeviationStage.Quotation ? actor.HasRole(Role.QuotationSpecialist) : actor.HasAnyRole(TechnicalRoles),
+            dev.Stage == DeviationStage.Quotation ? "Quotation deviations are resolved by the Quotation Specialist." : "Technical deviations are closed by the technical team (Technical Manager / Site Engineer) after re-verification.");
         Require(dev.CustomerDecision != CustomerDecision.Pending, "The customer's decision is still pending.");
         Require(!dev.HasCommercialImpact || dev.ImpactApproval is ApprovalStatus.Approved or ApprovalStatus.Modified,
             "This deviation affects price, deadline or configuration: it cannot be closed until the impact has been approved.");
@@ -215,7 +215,7 @@ public partial class WorkflowService
 
         if (dev.Stage == DeviationStage.TechnicalVerification &&
             !await db.Deviations.AnyAsync(d => d.ProjectId == p.Id && d.Id != dev.Id && d.Stage == DeviationStage.TechnicalVerification && d.Status != DeviationStatus.Resolved))
-            SetTechnical(db, p, TechnicalStatus.SiteVerification, actor, "All technical deviations resolved — verification repeated");
+            SetTechnical(db, p, TechnicalStatus.VerificationPending, actor, "All technical deviations resolved — verification repeated");
         await db.SaveChangesAsync();
     }
 
@@ -276,6 +276,7 @@ public partial class WorkflowService
     {
         await using var db = await dbf.CreateDbContextAsync();
         var actor = await ActorAsync(db, actorId, Role.QuotationSpecialist);
+        Require(Access.Can(actor, Permission.EditPricing), "You are not authorized to edit the Price Builder.");
         var p = await db.Projects.Include(x => x.Elevators).FirstOrDefaultAsync(x => x.Id == projectId) ?? throw new WorkflowException("Project not found.");
         RequireStatus(p, PricingStatuses);
         foreach (var (elevatorId, sheet) in sheets)
@@ -283,11 +284,13 @@ public partial class WorkflowService
             var el = p.Elevators.FirstOrDefault(e => e.Id == elevatorId) ?? throw new WorkflowException("Unknown elevator.");
             Require(new[] { sheet.HyundaiPrice, sheet.Freight, sheet.Customs, sheet.LocalTransport, sheet.Installation, sheet.TestingCertification,
                 sheet.OtherDirectCosts, sheet.AllocatedOperatingCost, sheet.Contingency }.All(v => v >= 0), $"{el.Number}: costs cannot be negative.");
-            Require(sheet.MarginPct is > -100 and < 100, $"{el.Number}: margin must be between -100% and 100%.");
-            el.Pricing = sheet.Clone();
+            var next = sheet.Clone();
+            // Spec v2 ch 2: the Quotation Specialist registers costs; the margin and the price are the CEO's decision.
+            next.MarginPct = el.Pricing.MarginPct;
+            el.Pricing = next;
         }
-        Log(db, p, actor, "Price builder updated", $"Total cost {Labels.Money(p.Elevators.Sum(e => PriceCalculator.TotalCost(e.Pricing)))}, " +
-                                                    $"selling {Labels.Money(p.Elevators.Sum(e => PriceCalculator.SellingPrice(e.Pricing)))}");
+        Log(db, p, actor, "Costs updated in the Price Builder", $"Total cost {Labels.Money(p.Elevators.Sum(e => PriceCalculator.TotalCost(e.Pricing)))}, " +
+                                                    $"selling {Labels.Money(p.Elevators.Sum(e => PriceCalculator.SellingPrice(e.Pricing)))}", confidential: true);
         await db.SaveChangesAsync();
     }
 
@@ -312,10 +315,10 @@ public partial class WorkflowService
         ThrowIfAny(errors, "The quotation cannot be generated yet.");
 
         // Unreleased earlier revisions are superseded (kept, never deleted).
-        foreach (var old in p.Quotations.Where(q => q.Status is QuotationStatus.Draft or QuotationStatus.PendingApproval or QuotationStatus.Approved or QuotationStatus.Rejected))
+        foreach (var old in p.Quotations.Where(q => q.Status is QuotationStatus.Draft or QuotationStatus.PendingApproval or QuotationStatus.Approved or QuotationStatus.ReturnedForCostRevision))
         {
             old.Status = QuotationStatus.Superseded;
-            await CancelApprovalsAsync(db, p, actor, ApprovalType.QuotationMargin, old.Id, "Superseded by a newer revision");
+            await CancelApprovalsAsync(db, p, actor, ApprovalType.QuotationPrice, old.Id, "Superseded by a newer revision");
         }
 
         var revision = p.Quotations.Count == 0 ? 0 : p.Quotations.Max(q => q.Revision) + 1;
@@ -331,6 +334,19 @@ public partial class WorkflowService
             PaymentTerms = terms.PaymentTerms.Trim(), DeliveryTerms = terms.DeliveryTerms.Trim(), ValidityDays = terms.ValidityDays,
             Warranty = terms.Warranty.Trim(), Notes = terms.Notes, CreatedById = actor.Id, CreatedAt = Now
         };
+        // An approved counteroffer price is applied by the system (the Quotation Specialist does not set prices).
+        if (p.RevisionTargetPrice is { } target)
+        {
+            var cost = p.Elevators.Sum(e => PriceCalculator.TotalCost(e.Pricing));
+            Require(cost > 0, "Record the costs before generating the revision.");
+            var margin = PriceCalculator.MarginForTarget(cost, target);
+            foreach (var e in p.Elevators)
+            {
+                var sheet = e.Pricing.Clone();
+                sheet.MarginPct = margin;
+                e.Pricing = sheet;
+            }
+        }
         foreach (var e in p.Elevators.OrderBy(e => e.Number))
         {
             var drawing = p.Drawings.Where(d => d.ElevatorId == e.Id && d.Status != DrawingStatus.Superseded && d.Status != DrawingStatus.Requested)
@@ -345,21 +361,23 @@ public partial class WorkflowService
         q.TotalCost = q.Lines.Sum(l => l.TotalCost);
         q.TotalSellingPrice = q.Lines.Sum(l => l.SellingPrice);
         q.MarginPct = PriceCalculator.MarginPct(q.TotalCost, q.TotalSellingPrice);
-        q.RequiredApprover = PriceCalculator.RequiredApprover(q.MarginPct, settings, p.ApprovedMinMarginPct);
+        q.RequiredApprover = PriceCalculator.RequiredApprover(q.TotalSellingPrice, q.TotalCost, p.RevisionTargetPrice, p.ApprovedCostBasis, q.Lines.Count);
         q.Status = q.RequiredApprover is null ? QuotationStatus.Approved : QuotationStatus.PendingApproval;
         if (q.RequiredApprover is null) q.ApprovedAt = Now;
         p.Quotations.Add(q);
         await db.SaveChangesAsync();
 
-        Log(db, p, actor, $"Quotation {q.Number} generated",
+        Log(db, p, actor, q.RequiredApprover is null ? $"Quotation {q.Number} generated" : $"Quotation {q.Number} submitted for CEO price approval",
             $"{reason}. Selling {Labels.Money(q.TotalSellingPrice)}, margin {q.MarginPct:0.##}%" +
-            (q.RequiredApprover is null ? " — within standard margin, no approval needed" : $" — needs {q.RequiredApprover.Value.Humanize()} approval"));
+            (q.RequiredApprover is null ? " — at the price the CEO already approved, on unchanged costs" : ""),
+            confidential: true);
 
         if (q.RequiredApprover is { } approver)
-            await CreateApprovalAsync(db, p, actor, ApprovalType.QuotationMargin, approver,
-                $"Margin approval — {q.Number}",
+            await CreateApprovalAsync(db, p, actor, ApprovalType.QuotationPrice, approver,
+                $"Price approval — {q.Number}",
                 $"Client: {p.Customer!.CompanyName}\nElevators: {q.Lines.Count}\nTotal cost: {Labels.Money(q.TotalCost)}\n" +
-                $"Selling price: {Labels.Money(q.TotalSellingPrice)}\nMargin: {q.MarginPct:0.##}% (standard ≥ {settings.StandardMinMarginPct}%)",
+                $"Selling price: {Labels.Money(q.TotalSellingPrice)}\nMargin: {q.MarginPct:0.##}% (default {settings.DefaultMarginPct}%)\n" +
+                "APPROVE, MODIFY the margin, or RETURN FOR COST REVISION.",
                 q.Id, requestedValue: q.TotalSellingPrice, requestedMargin: q.MarginPct);
         await db.SaveChangesAsync();
         return q;
@@ -375,13 +393,14 @@ public partial class WorkflowService
         var p = await ProjectAsync(db, q.ProjectId);
         RequireStatus(p, PricingStatuses);
         Require(q.Status == QuotationStatus.Approved, q.Status == QuotationStatus.PendingApproval
-            ? "The quotation is waiting for price approval." : "Only an approved quotation can be released.");
+            ? "The quotation is waiting for the CEO's price approval." : "Only a CEO-approved quotation can be released.");
 
         foreach (var old in await db.Quotations.Where(x => x.ProjectId == p.Id && x.Id != q.Id && (x.Status == QuotationStatus.Released || x.Status == QuotationStatus.Sent)).ToListAsync())
             old.Status = QuotationStatus.Superseded;
         q.Status = QuotationStatus.Released;
         q.ReleasedAt = Now;
         p.RevisionTargetPrice = null;
+        p.ApprovedCostBasis = null;
 
         await CompleteTasksAsync(db, p, actor, $"Quotation {q.Number} released to Sales", null, TaskType.PrepareQuotation, TaskType.ReviseQuotation);
         SetStatus(db, p, ProjectStatus.QuotationReady, actor, $"Release Quotation to Sales — {q.Number}");
