@@ -1,4 +1,5 @@
 # Render Blueprint — in the Render dashboard choose New → Blueprint and select this repository.
+# Production set-up: a paid instance with a persistent disk, no demo data and one CEO account to start with.
 services:
   - type: web
     name: safety-elevators
@@ -9,20 +10,27 @@ services:
     healthCheckPath: /healthz
     autoDeploy: true
 
-    # FREE plan: the service sleeps after 15 minutes without visitors and its files are wiped on every
-    # restart or deploy, so the demo data is re-created each time. Good for a demo, not for real data.
-    plan: free
-
-    # To KEEP data between restarts and deploys, use a paid plan with a persistent disk instead:
-    # comment out "plan: free" above and uncomment these lines.
-    # plan: starter
-    # disk:
-    #   name: data
-    #   mountPath: /app/data
-    #   sizeGB: 1
+    # A persistent disk needs a paid instance. Everything the app writes — the SQLite database, uploaded documents
+    # and the cookie-signing keys — lives under /app/data, so it survives restarts and deploys.
+    # Render takes a daily snapshot of the disk.
+    plan: starter
+    disk:
+      name: data
+      mountPath: /app/data
+      sizeGB: 1
 
     envVars:
-      # Visitors must enter this code once before they can use the demo sign-in.
-      # Render generates a random value; read it (or replace it with your own) under the service's Environment tab.
-      - key: Demo__AccessCode
-        generateValue: true
+      # Real data only: no demo projects, no demo users and no one-click demo sign-in.
+      - key: Demo__SeedDemoData
+        value: "false"
+      - key: Demo__EnableDemoSignIn
+        value: "false"
+      # The first CEO account is created from these on start-up (only if no user has that e-mail yet).
+      # Enter the values in the service's Environment tab; they are not stored in the repository.
+      # Everyone else registers on the sign-in page and waits for the CEO's approval.
+      - key: Admin__Email
+        sync: false
+      - key: Admin__Name
+        sync: false
+      - key: Admin__Password
+        sync: false

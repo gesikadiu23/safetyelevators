@@ -88,9 +88,17 @@ using (var scope = app.Services.CreateScope())
     // First CEO account for a real installation (spec 0.4: every other account is registered and then approved by the CEO).
     if (cfg["Admin:Email"] is { Length: > 0 } adminEmail && cfg["Admin:Password"] is { Length: > 0 } adminPassword)
     {
-        var created = await scope.ServiceProvider.GetRequiredService<AccountService>()
-            .EnsureAdminAsync(adminEmail, cfg["Admin:Name"] is { Length: > 0 } n ? n : "CEO", adminPassword);
-        if (created) app.Logger.LogInformation("Created the CEO account {Email} from configuration.", adminEmail);
+        try
+        {
+            var created = await scope.ServiceProvider.GetRequiredService<AccountService>()
+                .EnsureAdminAsync(adminEmail, cfg["Admin:Name"] is { Length: > 0 } n ? n : "CEO", adminPassword);
+            if (created) app.Logger.LogInformation("Created the CEO account {Email} from configuration.", adminEmail);
+        }
+        catch (WorkflowException ex)
+        {
+            // A weak Admin:Password must not stop the app from starting (the host would restart it in a loop).
+            app.Logger.LogError("The CEO account was not created: {Error} {Details}", ex.Message, string.Join(" ", ex.Errors));
+        }
     }
     if (!cfg.GetValue<bool>("Demo:EnableDemoSignIn")
         && !await db.Users.AnyAsync(u => u.Status == UserStatus.Active && u.PasswordHash != null && u.Roles.Any(r => r.Role == Role.Ceo)))

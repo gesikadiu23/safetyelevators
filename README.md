@@ -36,20 +36,24 @@ runs the workflow and access tests (49 tests covering the rules below).
 The repository contains a `Dockerfile` and a Render Blueprint (`render.yaml`). Render builds the image and runs it;
 the app reads Render's `PORT`, trusts its HTTPS proxy and answers health checks on `/healthz`.
 
+The Blueprint is set up for **real use**: a paid `starter` instance with a 1 GB persistent disk mounted at
+`/app/data` (database, uploaded documents and cookie-signing keys; Render snapshots it daily), no demo data, no demo
+sign-in, and one CEO account to start with.
+
 1. Push this repository to GitHub (or GitLab / Bitbucket).
 2. In the [Render dashboard](https://dashboard.render.com) choose **New → Blueprint**, connect the repository and apply
-   it. Render creates the `safety-elevators` web service in Frankfurt.
-3. Open the service's **Environment** tab and copy the generated `Demo__AccessCode` (or replace it with your own long
-   code). Give it to the people who should try the demo.
-4. Open the service URL (`https://safety-elevators-….onrender.com`), enter the access code and pick a user.
-5. For real use, set `Demo__EnableDemoSignIn` and `Demo__SeedDemoData` to `false` and set `Admin__Email`,
-   `Admin__Password` (and optionally `Admin__Name`) — the first CEO account is created from them on start-up. Everyone
-   else registers and waits for the CEO's approval.
+   it (or sync an existing Blueprint). Render creates the `safety-elevators` web service in Frankfurt. A paid instance
+   and disk need a payment method on the Render account.
+3. In the service's **Environment** tab set `Admin__Email`, `Admin__Name` and `Admin__Password` (at least 10
+   characters, letters plus a digit or symbol). On start-up the app creates the CEO account from them; it never
+   overwrites an existing account, so a password changed later on the *My account* page stays.
+4. Open the service URL and sign in as the CEO. Everyone else registers on the sign-in page and the CEO approves them
+   under **Administration**. After the first sign-in the CEO can change the password and `Admin__Password` can be
+   removed from Render.
 
-**Free vs paid.** The Blueprint uses the **free** plan: the service sleeps after 15 minutes without visitors (the
-first request then takes about a minute) and its files are wiped on every restart or deploy, so the demo data is
-re-created each time. To keep data, switch to a paid plan with a persistent disk — the commented `plan: starter` and
-`disk:` lines in `render.yaml` mount one at `/app/data`, where the database, uploads and keys are stored.
+**Demo instead.** For a throw-away demo, use `plan: free` without the `disk:` block, set `Demo__SeedDemoData` and
+`Demo__EnableDemoSignIn` to `true` and set a `Demo__AccessCode`. The free service sleeps after 15 minutes without
+visitors and its files are wiped on every restart or deploy, so the demo data is re-created each time.
 
 To try the container locally:
 
