@@ -1,8 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+@* Browser page translation (e.g. Chrome's "Translate to Albanian") rewrites the page's text nodes behind Blazor's back,
+   which breaks the live connection: the menu then only changes the URL. *@
+<html lang="en" translate="no">
 
 <head>
     <meta charset="utf-8" />
+    <meta name="google" content="notranslate" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <base href="/" />
     <ResourcePreloader />
