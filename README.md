@@ -36,7 +36,7 @@ runs the workflow and access tests (49 tests covering the rules below).
 The repository contains a `Dockerfile` and a Render Blueprint (`render.yaml`). Render builds the image and runs it;
 the app reads Render's `PORT`, trusts its HTTPS proxy and answers health checks on `/healthz`.
 
-The Blueprint is set up for **real use**: a paid `starter` instance with a 1 GB persistent disk mounted at
+The Blueprint is set up for **real use**: a paid `0.5c-512mb` instance ($7/month) with a 1 GB persistent disk mounted at
 `/app/data` (database, uploaded documents and cookie-signing keys; Render snapshots it daily), no demo data, no demo
 sign-in, and one CEO account to start with.
 
